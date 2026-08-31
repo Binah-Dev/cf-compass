@@ -17,6 +17,8 @@ import {
   Tags,
   X,
 } from "lucide-react";
+import katex from "katex";
+import "katex/dist/katex.min.css";
 import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import {
   changeTemplateCategory,
@@ -75,23 +77,30 @@ function sourceLabel(source) {
   return "等待整理";
 }
 
-const SUPERSCRIPT_TO_TEXT = {
-  "⁰": "0", "¹": "1", "²": "2", "³": "3", "⁴": "4",
-  "⁵": "5", "⁶": "6", "⁷": "7", "⁸": "8", "⁹": "9",
-  "⁺": "+", "⁻": "−", "⁼": "=", "ⁿ": "n", "ⁱ": "i",
-};
-
 function SummaryContent({ value }) {
-  const parts = String(value || "").split(/([⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼ⁿⁱ]+)/g);
+  const parts = String(value || "").split(/(\$[^$\n]+\$)/g);
   return parts.map((part, index) => {
     if (!part) return null;
-    if (/^[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼ⁿⁱ]+$/.test(part)) {
-      const exponent = [...part].map((character) => SUPERSCRIPT_TO_TEXT[character]).join("");
-      return (
-        <sup className="template-summary-dialog__exponent" key={`${part}-${index}`}>
-          {exponent}
-        </sup>
-      );
+    if (part.startsWith("$") && part.endsWith("$")) {
+      const math = part.slice(1, -1);
+      try {
+        return (
+          <span
+            className="template-summary-dialog__math"
+            key={`${part}-${index}`}
+            dangerouslySetInnerHTML={{
+              __html: katex.renderToString(math, {
+                throwOnError: true,
+                strict: false,
+                trust: false,
+                output: "html",
+              }),
+            }}
+          />
+        );
+      } catch {
+        return <code className="template-summary-dialog__math-error" key={`${part}-${index}`}>{part}</code>;
+      }
     }
     return part;
   });
@@ -104,7 +113,11 @@ function SummaryReader({ value }) {
       {sections.map((section, index) => (
         <section key={`${section.heading}-${index}`}>
           <h3>{section.heading}</h3>
-          <p><SummaryContent value={section.content} /></p>
+          {section.kind === "code" ? (
+            <pre><code>{section.content}</code></pre>
+          ) : (
+            <p><SummaryContent value={section.content} /></p>
+          )}
         </section>
       ))}
     </article>
@@ -122,6 +135,7 @@ export default function TemplateLibrary({ onToast }) {
   const [summaryDialogId, setSummaryDialogId] = useState(null);
   const [summaryEditing, setSummaryEditing] = useState(false);
   const [summaryDraft, setSummaryDraft] = useState("");
+  const [summaryOriginalDraft, setSummaryOriginalDraft] = useState("");
   const [savingSummaryId, setSavingSummaryId] = useState(null);
   const [summaryOptimized, setSummaryOptimized] = useState(false);
   const deferredSearch = useDeferredValue(search.trim().toLocaleLowerCase("zh-CN"));
@@ -246,6 +260,7 @@ export default function TemplateLibrary({ onToast }) {
   function openSummaryDialog(item) {
     setSummaryDialogId(item.id);
     setSummaryDraft(item.summary || "");
+    setSummaryOriginalDraft(item.summary || "");
     setSummaryEditing(!item.summary);
     setSummaryOptimized(false);
   }
@@ -254,6 +269,7 @@ export default function TemplateLibrary({ onToast }) {
     setSummaryDialogId(null);
     setSummaryEditing(false);
     setSummaryDraft("");
+    setSummaryOriginalDraft("");
     setSummaryOptimized(false);
   }
 
@@ -268,6 +284,7 @@ export default function TemplateLibrary({ onToast }) {
   }
 
   function handleSummaryOptimize() {
+    if (!summaryOptimized) setSummaryOriginalDraft(summaryDraft || selectedSummaryItem?.summary || "");
     const optimized = optimizeTemplateSummaryFormat(summaryDraft || selectedSummaryItem?.summary);
     if (!optimized) {
       onToast("info", "先填写题目大意，再使用自动整理");
@@ -290,6 +307,7 @@ export default function TemplateLibrary({ onToast }) {
       setLibrary(result);
       const savedItem = result.items.find((candidate) => candidate.id === item.id);
       setSummaryDraft(savedItem?.summary || "");
+      setSummaryOriginalDraft(savedItem?.summary || "");
       setSummaryEditing(false);
       setSummaryOptimized(false);
       onToast(
@@ -531,12 +549,12 @@ export default function TemplateLibrary({ onToast }) {
                 <div className="template-summary-editor">
                   {summaryOptimized ? (
                     <div className="template-summary-editor__notice">
-                      <Sparkles size={15} />格式已自动整理，确认无误后再保存
+                      <Sparkles size={15} />已转换为统一章节与数学格式，请确认后保存
                     </div>
                   ) : null}
                   <textarea
                     value={summaryDraft}
-                    maxLength={1200}
+                    maxLength={20000}
                     autoFocus
                     placeholder="清楚记录题目要求、输入输出、关键约束，以及这份模板适合解决什么问题……"
                     onChange={(event) => {
@@ -558,13 +576,25 @@ export default function TemplateLibrary({ onToast }) {
             </div>
 
             <footer className="template-summary-dialog__footer">
-              <span>{summaryEditing ? `${summaryDraft.length}/1200 · Ctrl + Enter 保存` : "大字号阅读模式"}</span>
+              <span>{summaryEditing ? `${summaryDraft.length}/20000 · Ctrl + Enter 保存` : "统一题意阅读模式"}</span>
               <div>
                 {summaryEditing ? (
                   <>
                     <button type="button" className="ghost-button template-summary-optimize" onClick={handleSummaryOptimize}>
                       <Sparkles size={15} /> 自动整理
                     </button>
+                    {summaryOptimized && summaryOriginalDraft !== summaryDraft ? (
+                      <button
+                        type="button"
+                        className="ghost-button"
+                        onClick={() => {
+                          setSummaryDraft(summaryOriginalDraft);
+                          setSummaryOptimized(false);
+                        }}
+                      >
+                        恢复原文
+                      </button>
+                    ) : null}
                     <button type="button" className="ghost-button" onClick={cancelSummaryEdit}>
                       <X size={15} /> 取消
                     </button>

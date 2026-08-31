@@ -2677,15 +2677,31 @@ select:focus-visible {
   color: #edf7fd;
 }
 
-.template-summary-dialog__exponent {
-  position: relative;
-  top: -0.42em;
-  margin-inline: 0.04em;
-  color: #bdeeff;
-  font-size: 0.72em;
-  font-weight: 780;
-  line-height: 0;
-  vertical-align: baseline;
+.template-summary-dialog__math {
+  margin-inline: 0.16em;
+  color: #d8f4ff;
+  font-size: 1.03em;
+  white-space: nowrap;
+}
+
+.template-summary-dialog__math-error {
+  padding: 0.08em 0.3em;
+  color: #ffd4a8;
+  border: 1px solid rgba(255, 185, 112, 0.24);
+  border-radius: 4px;
+  background: rgba(96, 48, 18, 0.24);
+}
+
+.template-summary-dialog__reader pre {
+  margin: 7px 0 0;
+  padding: 14px 16px;
+  overflow: auto;
+  color: #d9f1ff;
+  border: 1px solid rgba(100, 183, 229, 0.17);
+  border-radius: 9px;
+  background: rgba(1, 11, 20, 0.72);
+  font: 13px/1.65 "Cascadia Code", Consolas, monospace;
+  white-space: pre;
 }
 
 .template-summary-dialog__body textarea {

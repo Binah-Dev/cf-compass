@@ -42,9 +42,11 @@
     "test:recommendations": "node scripts/test-contest-recommendations.cjs",
     "test:codeforces-source": "node scripts/test-codeforces-source-service.cjs",
     "test:materials": "node scripts/test-material-library.cjs",
+    "test:template-summary": "node scripts/test-template-summary-format.mjs",
     "test:performance": "node scripts/test-performance.mjs"
   },
   "dependencies": {
+    "katex": "0.16.22",
     "lucide-react": "^0.468.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
