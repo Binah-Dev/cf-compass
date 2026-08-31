@@ -53,6 +53,20 @@ const inputLines = optimizeTemplateSummaryFormat("输入：第一行输入 n；�
 assert.doesNotMatch(inputLines, /1\. 输入 n/);
 assert.equal(optimizeTemplateSummaryFormat(chineseSequence), chineseSequence);
 
+const localCorpusRegressions = [
+  "复杂度：DFS 增广最坏 O(n_1m)，空间 O(n1+n2+m)。",
+  "输出：无法到达时\n−1",
+  "数据范围：1 ≤ n ≤ 1,000,000；1 ≤ m ≤ 50,000",
+  "题意：求最大的 k，满足 0 ≤ k ≤ min(r1-l1+1, r2-l2+1)。",
+];
+for (const source of localCorpusRegressions) {
+  const normalized = optimizeTemplateSummaryFormat(source);
+  assert.equal(optimizeTemplateSummaryFormat(normalized), normalized, `真实题意反例必须收敛：${source}`);
+  assert.doesNotMatch(normalized, /\$O\(\$/, "复杂度公式不能嵌套美元符号");
+}
+assert.match(optimizeTemplateSummaryFormat(localCorpusRegressions[2]), /\$1 \\le n \\le 1,000,000\$/);
+assert.match(optimizeTemplateSummaryFormat(localCorpusRegressions[3]), /\$0 \\le k \\le \\min\(r1 - l1 \+ 1, r2 - l2 \+ 1\)\$/);
+
 const equivalentPowers = ["10⁰", "10¹", "10²", "10³", "10⁴", "10⁵", "10⁶", "10⁷", "10⁸", "10⁹"];
 for (let exponent = 0; exponent < equivalentPowers.length; exponent += 1) {
   const expected = `$10^{${exponent}}$`;

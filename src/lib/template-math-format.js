@@ -21,7 +21,7 @@ export function normalizeLatexBody(value) {
     .replace(/([A-Za-z0-9}])([₀₁₂₃₄₅₆₇₈₉ᵢⱼₖₙₘ]+)/g, (_, base, digits) => `${base}_{${translateScript(digits, SUBSCRIPT)}}`)
     .replace(/([A-Za-z0-9}])([⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻]+)/g, (_, base, digits) => `${base}^{${translateScript(digits, SUPERSCRIPT)}}`)
     .replace(/\^(?!\{)([+-]?\d+)/g, "^{$1}")
-    .replace(/(?<!\\)\b(log|ln)\b/g, "\\$1")
+    .replace(/(?<!\\)\b(log|ln|min|max|gcd)\b/g, "\\$1")
     .replace(/\s{2,}/g, " ")
     .trim();
 }
@@ -77,6 +77,12 @@ function protectMalformedLatex(value) {
   return { text, restore: (result) => String(result).replace(/\uE003(\d+)\uE001/g, (_, index) => tokens[Number(index)] || "") };
 }
 
+function protectComplexity(value) {
+  const tokens = [];
+  const text = String(value).replace(/\bO\s*\(([^)\n]+)\)/g, (_, body) => `\uE004${tokens.push(`$O(${normalizeLatexBody(body)})$`) - 1}\uE001`);
+  return { text, restore: (result) => String(result).replace(/\uE004(\d+)\uE001/g, (_, index) => tokens[Number(index)] || "") };
+}
+
 export function looksLikeMath(value) {
   const text = String(value || "").trim();
   if (!text || /[。！？；]/.test(text)) return false;
@@ -87,15 +93,15 @@ export function looksLikeMath(value) {
 export function normalizeTemplateMathNotation(value) {
   const protectedMath = protectDelimitedMath(value);
   const protectedMalformed = protectMalformedLatex(protectedMath.text);
-  const protectedBareLatex = protectDelimitedMath(wrapBareLatex(protectedMalformed.text), "\uE002");
+  const protectedComplexityMath = protectComplexity(protectedMalformed.text);
+  const protectedBareLatex = protectDelimitedMath(wrapBareLatex(protectedComplexityMath.text), "\uE002");
   let result = protectedBareLatex.text
-    .replace(/\bO\s*\(([^)\n]+)\)/g, (_, body) => `$O(${normalizeLatexBody(body)})$`)
     .replace(/(?<![A-Za-z0-9_$])([A-Za-z][A-Za-z0-9]*_(?:\{[^}\n]+\}|[A-Za-z0-9]+))(?![A-Za-z0-9_$])/g, (_, math) => `$${normalizeLatexBody(math)}$`)
     .replace(/([A-Za-z0-9]+)([⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻]+)/g, (_, base, power) => `$${base}^{${translateScript(power, SUPERSCRIPT)}}$`)
     .replace(/([A-Za-z])([₀₁₂₃₄₅₆₇₈₉ᵢⱼₖₙₘ]+)/g, (_, base, subscript) => `$${base}_{${translateScript(subscript, SUBSCRIPT)}}$`)
     .replace(/(?<![$\w])([A-Za-z0-9]+\^[+-]?\d+)(?![$\w])/g, (_, math) => `$${normalizeLatexBody(math)}$`)
-    .replace(/(?:[+-]?\d+|[A-Za-z][A-Za-z0-9_]*(?:\[[^\]\n]+\])?)\s*(?:<=|>=|≤|≥|<|>)\s*(?:[+-]?\d+(?:\.\d+)?|[A-Za-z][A-Za-z0-9_]*(?:\[[^\]\n]+\])?)(?:\s*(?:<=|>=|≤|≥|<|>)\s*(?:[+-]?\d+(?:\.\d+)?(?:\s*\*\s*10\^?\d+)?|[A-Za-z][A-Za-z0-9_]*))?/g,
+    .replace(/(?:[+-]?\d+(?:,\d{3})*|[A-Za-z][A-Za-z0-9_]*(?:\[[^\]\n]+\])?)\s*(?:<=|>=|≤|≥|<|>)\s*(?:[+-]?\d+(?:,\d{3})*(?:\.\d+)?|[A-Za-z][A-Za-z0-9_]*(?:\[[^\]\n]+\])?)(?:\s*(?:<=|>=|≤|≥|<|>)\s*(?:[+-]?\d+(?:,\d{3})*(?:\.\d+)?(?:\s*\*\s*10\^?\d+)?|[A-Za-z][A-Za-z0-9_]*(?:\([^）)\n]+\))?))?/g,
       (math) => `$${normalizeLatexBody(math)}$`);
-  result = protectedMath.restore(protectedMalformed.restore(protectedBareLatex.restore(result)));
+  result = protectedMath.restore(protectedMalformed.restore(protectedComplexityMath.restore(protectedBareLatex.restore(result))));
   return result.replace(MATH_TOKEN, (_, math) => `$${normalizeLatexBody(math)}$`).replace(/ {2,}/g, " ").trim();
 }

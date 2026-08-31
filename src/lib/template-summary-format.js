@@ -107,7 +107,7 @@ function normalizeProse(lines) {
   for (const sourceLine of lines) {
     const line = String(sourceLine || "").replace(/[\u00a0\u3000]/g, " ").replace(/\t/g, " ").trim();
     if (!line) { flush(); continue; }
-    if (/^(?:[-*•]\s+|\d+[)）.]\s*)/.test(line) || STRUCTURED_PROSE_LINE.test(line) || looksLikeMath(line)) {
+    if (/^(?:[-*•]\s+|\d+[)）.]\s*)/.test(line) || /^[−+-]?\d+(?:\.\d+)?$/.test(line) || STRUCTURED_PROSE_LINE.test(line) || looksLikeMath(line)) {
       flush();
       const item = line.replace(/^[-*•]\s+/, "• ").replace(/^(\d+)[)）]\s*/, "$1. ");
       paragraphs.push(normalizeTemplateMathNotation(item));
@@ -164,7 +164,7 @@ export function parseTemplateSummary(value) {
     .filter((section) => section.content);
 }
 
-export function optimizeTemplateSummaryFormat(value) {
+function formatTemplateSummaryOnce(value) {
   const source = String(value || "").replace(/\r\n?/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
   if (!source) return "";
   const grouped = new Map(TEMPLATE_SUMMARY_ORDER.map((heading) => [heading, []]));
@@ -177,4 +177,14 @@ export function optimizeTemplateSummaryFormat(value) {
     .filter(Boolean)
     .join("\n\n")
     .trim();
+}
+
+export function optimizeTemplateSummaryFormat(value) {
+  let result = String(value || "");
+  for (let pass = 0; pass < 6; pass += 1) {
+    const next = formatTemplateSummaryOnce(result);
+    if (next === result) return next;
+    result = next;
+  }
+  return result;
 }
