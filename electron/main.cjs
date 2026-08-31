@@ -46,6 +46,7 @@ const CONTEST_AUTO_RETRY_LIMIT = 2;
 const CONTEST_CENTER_VERSION = 1;
 const CONTEST_CENTER_CACHE_MS = 30 * 60 * 1000;
 const CONTEST_DETAIL_CACHE_MS = 14 * 24 * 60 * 60 * 1000;
+const TEMPLATE_SUMMARY_MAX_LENGTH = 20000;
 const DEFAULT_SETTINGS = {
   language: "zh-CN",
   themeVersion: 7,
@@ -416,7 +417,7 @@ async function saveTemplateConfig(config) {
       .filter(([, summary]) => typeof summary === "string" && summary.trim())
       .map(([relativePath, summary]) => [
         normalizeRelativePath(relativePath),
-        summary.replace(/\r\n/g, "\n").trim().slice(0, 1200),
+        summary.replace(/\r\n/g, "\n").trim().slice(0, TEMPLATE_SUMMARY_MAX_LENGTH),
       ])
       .slice(0, 5000),
   );
@@ -600,7 +601,7 @@ async function scanTemplateLibrary(force = false) {
         language: templateLanguage(extension),
         size: stats.size,
         modifiedAt: stats.mtime.toISOString(),
-        summary: String(config.summaries[relativePath] || "").slice(0, 1200),
+        summary: String(config.summaries[relativePath] || "").slice(0, TEMPLATE_SUMMARY_MAX_LENGTH),
         ...classification,
       };
     }),
@@ -671,7 +672,7 @@ async function setTemplateSummary(relativePathValue, summaryValue) {
   const summary = String(summaryValue || "")
     .replace(/\r\n/g, "\n")
     .trim()
-    .slice(0, 1200);
+    .slice(0, TEMPLATE_SUMMARY_MAX_LENGTH);
   if (summary) config.summaries[relativePath] = summary;
   else delete config.summaries[relativePath];
   await saveTemplateConfig(config);

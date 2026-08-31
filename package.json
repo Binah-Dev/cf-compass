@@ -35,6 +35,7 @@
     "qa:i18n:first-launch": "node scripts/qa-i18n-first-launch.cjs",
     "qa:layout": "node scripts/qa-issue-13-layout.cjs",
     "qa:materials": "node scripts/qa-material-quarantine.cjs",
+    "qa:template-summary": "node scripts/qa-template-summary-persistence.cjs",
     "qa:wallpaper": "node scripts/qa-wallpaper-engine.cjs",
     "benchmark:startup": "node scripts/benchmark-startup.cjs",
     "test:analytics": "node scripts/test-analytics.mjs",

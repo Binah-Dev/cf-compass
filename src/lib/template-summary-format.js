@@ -23,6 +23,7 @@ export const TEMPLATE_SUMMARY_ORDER = [
   "题目大意", "输入", "输出", "数据范围", "样例", "样例输入", "样例输出",
   "核心思路", "适用场景", "复杂度", "补充说明",
 ];
+export const TEMPLATE_SUMMARY_MAX_LENGTH = 20000;
 
 const SAMPLE_SECTIONS = new Set(["样例", "样例输入", "样例输出"]);
 const MATH_TOKEN = /\$([^$\n]+)\$/g;
@@ -66,9 +67,11 @@ function matchHeading(line) {
 }
 
 function splitInlineHeadings(line) {
-  return String(line || "")
+  const text = String(line || "");
+  const markdownPrefixLength = text.match(/^#{1,4}\s*/)?.[0].length || 0;
+  return text
     .replace(INLINE_HEADING, (match, heading, colon, offset) => (
-      offset === 0 ? match : `\n${heading}${colon}`
+      offset <= markdownPrefixLength ? match : `\n${heading}${colon}`
     ))
     .split("\n");
 }
@@ -154,7 +157,7 @@ function normalizeProse(lines) {
 function normalizeConstraints(lines) {
   return lines
     .flatMap((line) => String(line || "").split(/\n|[；;]/))
-    .map((line) => line.trim().replace(/^[-*•]\s*/, ""))
+    .map((line) => line.trim().replace(/^(?:[-*•]\s+)/, ""))
     .filter(Boolean)
     .map((line) => {
       if (looksLikeMath(line)) return `• $${normalizeLatexBody(line.replace(/^\$|\$$/g, ""))}$`;

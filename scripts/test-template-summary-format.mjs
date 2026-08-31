@@ -69,4 +69,43 @@ for (const formattedSummary of [formatted, singleLineFormatted, duplicateSection
   );
 }
 
+const adversarialCases = [
+  "## Description:\n求 $\\sum_{i=1}^{n} a_i$。\n## Constraints:\n-10^9 <= a_i <= 10^9",
+  "题目：计算区间 [l,r]。输入：l r 输出：答案 数据范围：-10^18<=l<=r<=10^18",
+  "Problem Statement: Matrix sum Input Format: n m Output Format: answer Limits: 1<=n,m<=2000",
+  "题意：OCR 断行的题目\n描\n述仍应保持内容完整。\n备注：公式可能残缺 $a_i +",
+  "样例输入：\n1  2  3\n0007\nhello world\n样例输出：\n42",
+  String.raw`题意：计算 $\frac{a_{i,j}+b_{i,j}}{\sqrt{x^2+y^2}}$。复杂度：$O(n\log^2 n)$。`,
+];
+
+for (const source of adversarialCases) {
+  const once = optimizeTemplateSummaryFormat(source);
+  assert.ok(once.length > 0);
+  assert.equal(optimizeTemplateSummaryFormat(once), once, `异常输入必须稳定：${source.slice(0, 30)}`);
+  assert.doesNotMatch(once, /undefined|null|NaN/);
+}
+
+let seed = 20260831;
+const random = () => {
+  seed = (seed * 1664525 + 1013904223) >>> 0;
+  return seed / 0x100000000;
+};
+const titles = ["题目描述", "Problem", "Description"];
+const inputs = ["输入", "输入格式", "Input", "Input Format"];
+const outputs = ["输出", "输出格式", "Output", "Output Format"];
+const limits = ["数据范围", "约束", "Constraints", "Limits"];
+const pick = (items) => items[Math.floor(random() * items.length)];
+
+for (let index = 0; index < 200; index += 1) {
+  const separator = random() > 0.5 ? " " : "\n";
+  const n = 10 ** (3 + Math.floor(random() * 6));
+  const source = `${pick(titles)}: 第 ${index + 1} 个随机题面。${separator}${pick(inputs)}: 第一行 n${separator}${pick(outputs)}: 输出答案${separator}${pick(limits)}: 1<=n<=${n}`;
+  const once = optimizeTemplateSummaryFormat(source);
+  assert.match(once, /【题目大意】/);
+  assert.match(once, /【输入】/);
+  assert.match(once, /【输出】/);
+  assert.match(once, /【数据范围】/);
+  assert.equal(optimizeTemplateSummaryFormat(once), once, `第 ${index + 1} 个随机题面不满足幂等性`);
+}
+
 console.log("template summary format tests passed");

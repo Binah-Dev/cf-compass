@@ -30,6 +30,7 @@ import {
   saveTemplateSummary,
 } from "../lib/templates";
 import {
+  TEMPLATE_SUMMARY_MAX_LENGTH,
   optimizeTemplateSummaryFormat,
   parseTemplateSummary,
 } from "../lib/template-summary-format";
@@ -554,7 +555,7 @@ export default function TemplateLibrary({ onToast }) {
                   ) : null}
                   <textarea
                     value={summaryDraft}
-                    maxLength={20000}
+                    maxLength={TEMPLATE_SUMMARY_MAX_LENGTH}
                     autoFocus
                     placeholder="清楚记录题目要求、输入输出、关键约束，以及这份模板适合解决什么问题……"
                     onChange={(event) => {
@@ -576,7 +577,7 @@ export default function TemplateLibrary({ onToast }) {
             </div>
 
             <footer className="template-summary-dialog__footer">
-              <span>{summaryEditing ? `${summaryDraft.length}/20000 · Ctrl + Enter 保存` : "统一题意阅读模式"}</span>
+              <span>{summaryEditing ? `${summaryDraft.length}/${TEMPLATE_SUMMARY_MAX_LENGTH} · Ctrl + Enter 保存` : "统一题意阅读模式"}</span>
               <div>
                 {summaryEditing ? (
                   <>
