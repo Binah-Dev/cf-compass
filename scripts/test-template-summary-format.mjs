@@ -58,6 +58,7 @@ const localCorpusRegressions = [
   "输出：无法到达时\n−1",
   "数据范围：1 ≤ n ≤ 1,000,000；1 ≤ m ≤ 50,000",
   "题意：求最大的 k，满足 0 ≤ k ≤ min(r1-l1+1, r2-l2+1)。",
+  "题意：满足 0 ≤ k ≤ min(r1-l1+1, r2-l2+1) 输入格式\n第一行输入 n q",
 ];
 for (const source of localCorpusRegressions) {
   const normalized = optimizeTemplateSummaryFormat(source);
@@ -66,6 +67,7 @@ for (const source of localCorpusRegressions) {
 }
 assert.match(optimizeTemplateSummaryFormat(localCorpusRegressions[2]), /\$1 \\le n \\le 1,000,000\$/);
 assert.match(optimizeTemplateSummaryFormat(localCorpusRegressions[3]), /\$0 \\le k \\le \\min\(r1 - l1 \+ 1, r2 - l2 \+ 1\)\$/);
+assert.match(optimizeTemplateSummaryFormat(localCorpusRegressions[4]), /【输入】\n第一行输入 n q/);
 
 const equivalentPowers = ["10⁰", "10¹", "10²", "10³", "10⁴", "10⁵", "10⁶", "10⁷", "10⁸", "10⁹"];
 for (let exponent = 0; exponent < equivalentPowers.length; exponent += 1) {

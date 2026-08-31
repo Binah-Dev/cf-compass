@@ -37,6 +37,7 @@ const INLINE_HEADING_PATTERN = [
   .map((heading) => heading.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
   .join("|");
 const INLINE_HEADING = new RegExp(`(${INLINE_HEADING_PATTERN})\\s*([：:])`, "gi");
+const TRAILING_HEADING = new RegExp(`\\s+(${INLINE_HEADING_PATTERN})\\s*$`, "i");
 
 function resolveHeading(value) {
   const candidate = cleanHeading(value);
@@ -71,10 +72,12 @@ function matchHeading(line) {
 function splitInlineHeadings(line) {
   const text = String(line || "");
   const markdownPrefixLength = text.match(/^#{1,4}\s*/)?.[0].length || 0;
-  return text
+  const withLabeledHeadings = text
     .replace(INLINE_HEADING, (match, heading, colon, offset) => (
       offset <= markdownPrefixLength ? match : `\n${heading}${colon}`
-    ))
+    ));
+  return withLabeledHeadings
+    .replace(TRAILING_HEADING, (match, heading, offset) => offset > markdownPrefixLength ? `\n${heading}` : match)
     .split("\n");
 }
 
