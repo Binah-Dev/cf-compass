@@ -18,8 +18,8 @@ const messy = `题目描述：给定长度为 n 的数组 a_i，求其中元素�
 const formatted = optimizeTemplateSummaryFormat(messy);
 assert.match(formatted, /^【题目大意】/);
 assert.match(formatted, /【输入】[\s\S]*【输出】[\s\S]*【数据范围】/);
-assert.match(formatted, /\$1 \\le n \\le 2 \\times 10\^5\$/);
-assert.match(formatted, /\$0 \\le a_i \\le 10\^9\$/);
+assert.match(formatted, /\$1 \\le n \\le 2 \\times 10\^\{5\}\$/);
+assert.match(formatted, /\$0 \\le a_i \\le 10\^\{9\}\$/);
 assert.match(formatted, /【样例输入】\n3\n1 2 3/);
 assert.match(formatted, /【样例输出】\n6/);
 
@@ -34,8 +34,41 @@ const normalizedLatex = normalizeTemplateMathNotation(nestedLatex);
 assert.match(normalizedLatex, /\$\\frac\{a_i \+ b_i\}\{\\sqrt\{x\}\}\$/);
 assert.match(normalizedLatex, /\$O\(n \\log n\)\$/);
 
+for (const notation of ["10⁸", "10^8", "$10^8$"]) {
+  assert.equal(normalizeTemplateMathNotation(notation), "$10^{8}$", `${notation} 应归一为同一公式`);
+}
+assert.equal(normalizeTemplateMathNotation("答案不超过 10⁸。"), "答案不超过 $10^{8}$。");
+assert.equal(normalizeTemplateMathNotation("访问 aᵢ 与 a_i"), "访问 $a_{i}$ 与 $a_i$");
+
+const bareFraction = normalizeTemplateMathNotation(String.raw`计算 \frac{n(n-1)}{2}，然后输出。`);
+assert.match(bareFraction, /\$\\frac\{n\(n - 1\)\}\{2\}\$/);
+const bareSum = normalizeTemplateMathNotation(String.raw`求 \sum_{i=1}^{n} a_i。`);
+assert.match(bareSum, /\$\\sum_\{i = 1\}\^\{n\} a_i\$/);
+const malformedLatex = String.raw`公式可能残缺 \frac{a_i +`;
+assert.equal(normalizeTemplateMathNotation(malformedLatex), malformedLatex, "残缺 LaTeX 不应被猜测或吞掉");
+
+const chineseSequence = optimizeTemplateSummaryFormat("题意：有三种操作。第一种：加入元素；第二种：删除元素；第三种：查询答案。");
+assert.match(chineseSequence, /有三种操作。\n1\. 加入元素\n2\. 删除元素\n3\. 查询答案。/);
+const inputLines = optimizeTemplateSummaryFormat("输入：第一行输入 n；第二行输入 n 个整数。");
+assert.doesNotMatch(inputLines, /1\. 输入 n/);
+assert.equal(optimizeTemplateSummaryFormat(chineseSequence), chineseSequence);
+
+const equivalentPowers = ["10⁰", "10¹", "10²", "10³", "10⁴", "10⁵", "10⁶", "10⁷", "10⁸", "10⁹"];
+for (let exponent = 0; exponent < equivalentPowers.length; exponent += 1) {
+  const expected = `$10^{${exponent}}$`;
+  for (const notation of [equivalentPowers[exponent], `10^${exponent}`, `$10^{${exponent}}$`]) {
+    assert.equal(normalizeTemplateMathNotation(notation), expected);
+  }
+}
+for (const relation of ["1<n", "1<=n", "n>=1", "n≠0"]) {
+  const normalized = normalizeTemplateMathNotation(relation);
+  assert.match(normalized, /1|n/);
+  if (relation.includes("<")) assert.match(normalized, /\\le|</, "不得反转小于关系");
+  if (relation.includes(">")) assert.match(normalized, /\\ge|>/, "不得反转大于关系");
+}
+
 const largePower = optimizeTemplateSummaryFormat("数据范围：1 <= n <= 10^18");
-assert.match(largePower, /10\^18/);
+assert.match(largePower, /10\^\{18\}/);
 assert.doesNotMatch(largePower, /1,000,000,000/);
 
 const sample = "1  2\n003\nhello world";
@@ -50,7 +83,7 @@ const singleLineFormatted = optimizeTemplateSummaryFormat(singleLine);
 assert.match(singleLineFormatted, /^【题目大意】\nFind the sum\./);
 assert.match(singleLineFormatted, /【输入】\nn and \$a_i\$/);
 assert.match(singleLineFormatted, /【输出】\nthe sum/);
-assert.match(singleLineFormatted, /【数据范围】\n• \$1 \\le n \\le 10\^5\$/);
+assert.match(singleLineFormatted, /【数据范围】\n• \$1 \\le n \\le 10\^\{5\}\$/);
 assert.match(singleLineFormatted, /【样例输入】\n3 1 2 3/);
 assert.match(singleLineFormatted, /【样例输出】\n6$/);
 

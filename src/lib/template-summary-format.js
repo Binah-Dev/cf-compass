@@ -26,8 +26,10 @@ export const TEMPLATE_SUMMARY_ORDER = [
 export const TEMPLATE_SUMMARY_MAX_LENGTH = 20000;
 
 const SAMPLE_SECTIONS = new Set(["样例", "样例输入", "样例输出"]);
-const MATH_TOKEN = /\$([^$\n]+)\$/g;
+import { looksLikeMath, normalizeLatexBody, normalizeTemplateMathNotation } from "./template-math-format.js";
+export { normalizeTemplateMathNotation } from "./template-math-format.js";
 const STRUCTURED_PROSE_LINE = /^(?:第(?:[一二三四五六七八九十百]+|\d+)行|接下来\s*\S*\s*行|步骤\s*\d+|操作\s*\d+)\s*[：:]?/;
+const CHINESE_SEQUENCE = /(?:第([一二三四五六七八九十百\d]+)(种|步|点|项)|情况([一二三四五六七八九十百\d]+)|(?:步骤|操作)\s*([一二三四五六七八九十百\d]+))\s*[：:、.]?/g;
 const INLINE_HEADING_PATTERN = [
   ...HEADING_ALIASES.keys(),
 ]
@@ -76,67 +78,30 @@ function splitInlineHeadings(line) {
     .split("\n");
 }
 
-function protectMath(value) {
-  const tokens = [];
-  const text = String(value || "")
-    .replace(/\\\[([\s\S]*?)\\\]/g, (_, math) => `$${math.trim()}$`)
-    .replace(/\\\((.*?)\\\)/g, (_, math) => `$${math.trim()}$`)
-    .replace(MATH_TOKEN, (match) => {
-      const index = tokens.push(match) - 1;
-      return `\uE000${index}\uE001`;
-    });
-  return {
-    text,
-    restore: (result) => String(result).replace(/\uE000(\d+)\uE001/g, (_, index) => tokens[Number(index)] || ""),
-  };
-}
-
-function normalizeLatexBody(value) {
-  return String(value || "")
-    .trim()
-    .replace(/≤/g, "\\le ")
-    .replace(/≥/g, "\\ge ")
-    .replace(/≠/g, "\\ne ")
-    .replace(/×/g, "\\times ")
-    .replace(/\s*(<=|>=|!=)\s*/g, (_, operator) => ` ${operator === "<=" ? "\\le" : operator === ">=" ? "\\ge" : "\\ne"} `)
-    .replace(/\s*([=<>+−-])\s*/g, " $1 ")
-    .replace(/\s*\*\s*/g, " \\times ")
-    .replace(/\b(\d+)\s*[eE]\s*\+?(\d+)\b/g, "$1 \\times 10^{$2}")
-    .replace(/([A-Za-z])([₀₁₂₃₄₅₆₇₈₉]+)/g, (_, base, digits) => {
-      const plain = [...digits].map((digit) => "₀₁₂₃₄₅₆₇₈₉".indexOf(digit)).join("");
-      return `${base}_{${plain}}`;
-    })
-    .replace(/(\d+)([⁰¹²³⁴⁵⁶⁷⁸⁹]+)/g, (_, base, digits) => {
-      const plain = [...digits].map((digit) => "⁰¹²³⁴⁵⁶⁷⁸⁹".indexOf(digit)).join("");
-      return `${base}^{${plain}}`;
-    })
-    .replace(/\s{2,}/g, " ")
-    .trim();
-}
-
-function looksLikeMath(value) {
-  const text = String(value || "").trim();
-  if (!text || /[。！？；]/.test(text)) return false;
-  const mathCharacters = (text.match(/[A-Za-z0-9_^[\]{}()+\-*/<>=≤≥≠×]/g) || []).length;
-  return mathCharacters >= 3 && mathCharacters / text.length >= 0.55 && /(?:<=|>=|[≤≥=<>^_]|O\s*\()/.test(text);
-}
-
-export function normalizeTemplateMathNotation(value) {
-  const protectedMath = protectMath(value);
-  let result = protectedMath.text
-    .replace(/\bO\s*\(([^)\n]+)\)/g, (_, body) => `$O(${normalizeLatexBody(body).replace(/\blog\b/g, "\\log")})$`)
-    .replace(/(?<![A-Za-z0-9_$])([A-Za-z][A-Za-z0-9]*_(?:\{[^}\n]+\}|[A-Za-z0-9]+))(?![A-Za-z0-9_$])/g, (_, math) => `$${normalizeLatexBody(math)}$`)
-    .replace(/(?:[+-]?\d+|[A-Za-z][A-Za-z0-9_]*(?:\[[^\]\n]+\])?)\s*(?:<=|>=|≤|≥|<|>)\s*(?:[+-]?\d+(?:\.\d+)?|[A-Za-z][A-Za-z0-9_]*(?:\[[^\]\n]+\])?)(?:\s*(?:<=|>=|≤|≥|<|>)\s*(?:[+-]?\d+(?:\.\d+)?(?:\s*\*\s*10\^?\d+)?|[A-Za-z][A-Za-z0-9_]*))?/g,
-      (math) => `$${normalizeLatexBody(math)}$`);
-  result = protectedMath.restore(result);
-  return result.replace(MATH_TOKEN, (_, math) => `$${normalizeLatexBody(math)}$`).replace(/ {2,}/g, " ").trim();
+function splitChineseSequence(value) {
+  const text = String(value || "");
+  const matches = [...text.matchAll(CHINESE_SEQUENCE)];
+  if (matches.length < 2) return null;
+  const family = (match) => match[2] ? `第${match[2]}` : match[3] ? "情况" : "步骤操作";
+  if (!matches.every((match) => family(match) === family(matches[0]))) return null;
+  const prefix = text.slice(0, matches[0].index).trim();
+  const items = matches.map((match, index) => {
+    const start = match.index + match[0].length;
+    const end = matches[index + 1]?.index ?? text.length;
+    return text.slice(start, end).trim().replace(/^[，；;、\s]+|[；;\s]+$/g, "");
+  });
+  if (items.some((item) => !item)) return null;
+  return [prefix, ...items.map((item, index) => `${index + 1}. ${item}`)].filter(Boolean);
 }
 
 function normalizeProse(lines) {
   const paragraphs = [];
   let paragraph = "";
   const flush = () => {
-    if (paragraph.trim()) paragraphs.push(normalizeTemplateMathNotation(paragraph.trim()));
+    if (paragraph.trim()) {
+      const sequence = splitChineseSequence(paragraph.trim());
+      paragraphs.push(...(sequence || [paragraph.trim()]).map(normalizeTemplateMathNotation));
+    }
     paragraph = "";
   };
   for (const sourceLine of lines) {
