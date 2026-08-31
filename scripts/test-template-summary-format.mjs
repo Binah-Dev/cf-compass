@@ -45,4 +45,28 @@ assert.equal(preservedSample, `【样例输入】\n${sample}`);
 const longText = `题意：${"很长的题目描述。".repeat(300)}`;
 assert.ok(optimizeTemplateSummaryFormat(longText).length > 1200, "统一排版不能静默截断长题意");
 
+const singleLine = "Problem: Find the sum. Input: n and a_i Output: the sum Constraints: 1 <= n <= 10^5 Sample Input: 3 1 2 3 Sample Output: 6";
+const singleLineFormatted = optimizeTemplateSummaryFormat(singleLine);
+assert.match(singleLineFormatted, /^【题目大意】\nFind the sum\./);
+assert.match(singleLineFormatted, /【输入】\nn and \$a_i\$/);
+assert.match(singleLineFormatted, /【输出】\nthe sum/);
+assert.match(singleLineFormatted, /【数据范围】\n• \$1 \\le n \\le 10\^5\$/);
+assert.match(singleLineFormatted, /【样例输入】\n3 1 2 3/);
+assert.match(singleLineFormatted, /【样例输出】\n6$/);
+
+const duplicateSections = optimizeTemplateSummaryFormat("输入：第一行 n\n输入格式：第二行数组 a_i");
+assert.equal((duplicateSections.match(/【输入】/g) || []).length, 1, "同类章节必须合并为一个标准章节");
+assert.match(duplicateSections, /第一行 n\n第二行数组 \$a_i\$/);
+
+const mixedSingleLine = optimizeTemplateSummaryFormat("题目描述：求和。 输入格式：输入 n。 输出格式：输出答案。 数据范围：1<=n<=1000");
+assert.match(mixedSingleLine, /【题目大意】[\s\S]*【输入】[\s\S]*【输出】[\s\S]*【数据范围】/);
+
+for (const formattedSummary of [formatted, singleLineFormatted, duplicateSections, mixedSingleLine]) {
+  assert.equal(
+    optimizeTemplateSummaryFormat(formattedSummary),
+    formattedSummary,
+    "统一排版必须满足重复执行结果不再变化",
+  );
+}
+
 console.log("template summary format tests passed");

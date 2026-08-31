@@ -11,6 +11,12 @@ const HEADING_ALIASES = new Map([
   ["复杂度", "复杂度"], ["时间复杂度", "复杂度"], ["空间复杂度", "复杂度"],
   ["注意", "补充说明"], ["注意事项", "补充说明"], ["易错点", "补充说明"],
   ["备注", "补充说明"], ["说明", "补充说明"], ["补充说明", "补充说明"],
+  ["problem", "题目大意"], ["description", "题目大意"], ["problem statement", "题目大意"],
+  ["input", "输入"], ["input format", "输入"], ["output", "输出"], ["output format", "输出"],
+  ["constraints", "数据范围"], ["constraint", "数据范围"], ["limits", "数据范围"],
+  ["example", "样例"], ["examples", "样例"], ["sample", "样例"],
+  ["sample input", "样例输入"], ["sample output", "样例输出"],
+  ["note", "补充说明"], ["notes", "补充说明"],
 ]);
 
 export const TEMPLATE_SUMMARY_ORDER = [
@@ -20,6 +26,19 @@ export const TEMPLATE_SUMMARY_ORDER = [
 
 const SAMPLE_SECTIONS = new Set(["样例", "样例输入", "样例输出"]);
 const MATH_TOKEN = /\$([^$\n]+)\$/g;
+const STRUCTURED_PROSE_LINE = /^(?:第(?:[一二三四五六七八九十百]+|\d+)行|接下来\s*\S*\s*行|步骤\s*\d+|操作\s*\d+)\s*[：:]?/;
+const INLINE_HEADING_PATTERN = [
+  ...HEADING_ALIASES.keys(),
+]
+  .sort((left, right) => right.length - left.length)
+  .map((heading) => heading.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+  .join("|");
+const INLINE_HEADING = new RegExp(`(${INLINE_HEADING_PATTERN})\\s*([：:])`, "gi");
+
+function resolveHeading(value) {
+  const candidate = cleanHeading(value);
+  return HEADING_ALIASES.get(candidate) || HEADING_ALIASES.get(candidate.toLocaleLowerCase("en-US"));
+}
 
 function cleanHeading(value) {
   return String(value || "")
@@ -34,16 +53,24 @@ function matchHeading(line) {
   const text = String(line || "").trim();
   const bracket = text.match(/^[【\[]([^】\]]+)[】\]]\s*[：:]?\s*(.*)$/);
   if (bracket) {
-    const heading = HEADING_ALIASES.get(cleanHeading(bracket[1]));
+    const heading = resolveHeading(bracket[1]);
     return heading ? { heading, content: bracket[2].trim() } : null;
   }
-  const labeled = text.match(/^(?:#{1,4}\s*)?(?:\*\*)?([^：:]{1,12})(?:\*\*)?\s*[：:]\s*(.*)$/);
+  const labeled = text.match(/^(?:#{1,4}\s*)?(?:\*\*)?([^：:]{1,24})(?:\*\*)?\s*[：:]\s*(.*)$/);
   if (labeled) {
-    const heading = HEADING_ALIASES.get(cleanHeading(labeled[1]));
+    const heading = resolveHeading(labeled[1]);
     return heading ? { heading, content: labeled[2].trim() } : null;
   }
-  const heading = HEADING_ALIASES.get(cleanHeading(text));
+  const heading = resolveHeading(text);
   return heading ? { heading, content: "" } : null;
+}
+
+function splitInlineHeadings(line) {
+  return String(line || "")
+    .replace(INLINE_HEADING, (match, heading, colon, offset) => (
+      offset === 0 ? match : `\n${heading}${colon}`
+    ))
+    .split("\n");
 }
 
 function protectMath(value) {
@@ -112,7 +139,7 @@ function normalizeProse(lines) {
   for (const sourceLine of lines) {
     const line = String(sourceLine || "").replace(/[\u00a0\u3000]/g, " ").replace(/\t/g, " ").trim();
     if (!line) { flush(); continue; }
-    if (/^(?:[-*•]\s+|\d+[)）.]\s*)/.test(line) || looksLikeMath(line)) {
+    if (/^(?:[-*•]\s+|\d+[)）.]\s*)/.test(line) || STRUCTURED_PROSE_LINE.test(line) || looksLikeMath(line)) {
       flush();
       const item = line.replace(/^[-*•]\s+/, "• ").replace(/^(\d+)[)）]\s*/, "$1. ");
       paragraphs.push(normalizeTemplateMathNotation(item));
@@ -141,17 +168,19 @@ export function parseTemplateSummary(value) {
   if (!source) return [];
   const sections = [];
   let active = null;
-  for (const line of source.split("\n")) {
-    const matched = matchHeading(line);
-    if (matched) {
-      active = { heading: matched.heading, lines: matched.content ? [matched.content] : [] };
-      sections.push(active);
-    } else {
-      if (!active) {
-        active = { heading: "题目大意", lines: [] };
+  for (const sourceLine of source.split("\n")) {
+    for (const line of splitInlineHeadings(sourceLine)) {
+      const matched = matchHeading(line);
+      if (matched) {
+        active = { heading: matched.heading, lines: matched.content ? [matched.content] : [] };
         sections.push(active);
+      } else {
+        if (!active) {
+          active = { heading: "题目大意", lines: [] };
+          sections.push(active);
+        }
+        active.lines.push(line);
       }
-      active.lines.push(line);
     }
   }
   return sections
@@ -173,7 +202,11 @@ export function optimizeTemplateSummaryFormat(value) {
   const grouped = new Map(TEMPLATE_SUMMARY_ORDER.map((heading) => [heading, []]));
   for (const section of parseTemplateSummary(source)) grouped.get(section.heading)?.push(section.content);
   return TEMPLATE_SUMMARY_ORDER
-    .flatMap((heading) => grouped.get(heading).filter(Boolean).map((content) => `【${heading}】\n${content}`))
+    .map((heading) => {
+      const content = grouped.get(heading).filter(Boolean).join("\n");
+      return content ? `【${heading}】\n${content}` : "";
+    })
+    .filter(Boolean)
     .join("\n\n")
     .trim();
 }
