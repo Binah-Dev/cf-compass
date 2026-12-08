@@ -81,6 +81,12 @@ install -Dm644 "$metadata" "$appdir/$metadata_relative"
 appstreamcli --version
 appstreamcli validate --no-net "$appdir/$metadata_relative"
 
+# --appimage-extract recreates every directory, including the AppDir root, as
+# 0700, and mksquashfs stores all inodes as root:root. Sandboxes that mount the
+# payload with that ownership and then run the application as an ordinary user
+# (Firejail in the AppImage catalog test) could not enter the AppDir at all.
+node "$script_dir/prepare-appimage-launcher.mjs" --normalize-permissions "$appdir"
+
 # The pinned appimagetool bundles mksquashfs with ZSTD_SUPPORT=1 and
 # GZIP_SUPPORT=0. The pinned static runtime links libzstd for decompression.
 # XML is validated above and its launchable is checked against the real AppDir.
@@ -104,6 +110,14 @@ touch --date="@$SOURCE_DATE_EPOCH" "$output/$name"
 if readelf -l "$output/$name" | grep -F 'INTERP' >/dev/null; then
   echo 'The repacked AppImage still has a dynamically linked runtime.' >&2
   exit 1
+fi
+# Check what was actually stored, not only the AppDir: the payload must be
+# usable by a user other than its stored root:root owner.
+if command -v unsquashfs >/dev/null; then
+  payload_offset="$("$output/$name" --appimage-offset)"
+  [[ "$payload_offset" =~ ^[0-9]+$ ]] || { echo 'Cannot determine the AppImage payload offset.' >&2; exit 1; }
+  unsquashfs -lln -o "$payload_offset" "$output/$name" > "$tmp/payload-listing.txt"
+  node "$script_dir/verify-appimage.mjs" --check-squashfs-permissions < "$tmp/payload-listing.txt"
 fi
 if [[ "$update_channel" == stable ]]; then
   # Regenerate after normalizing mtime, and make the URL explicitly relative to

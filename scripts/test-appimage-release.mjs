@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { inspectAppImage, resolveAppImageUpdateChannel, stableUpdateInformation, verifyAppImageRelease, verifyZsync } from "./verify-appimage.mjs";
 import { prepareAppImageLauncher, preserveAppImageSandbox } from "./prepare-appimage-launcher.mjs";
+import "./test-appimage-permissions.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const require = createRequire(import.meta.url);

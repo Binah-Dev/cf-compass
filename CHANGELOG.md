@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.4.2 - 2026-12-08
+
+- 修复 Linux AppImage 重打包后目录权限为 `0700`（属主 `root:root`）导致在 Firejail 等降权沙箱（含 AppImage 官方目录测试）中报 `/run/firejail/appimage/AppRun: Permission denied` 无法启动的问题。
+- 在 `scripts/repack-appimage.sh` 调用 `appimagetool` 前统一规范化 AppDir 权限（目录 `0755`、可执行文件 `0755`、普通文件 `0644`，不跟随符号链接且清除特殊权限位），并在重打包后通过 `unsquashfs -lln` 审计最终 SquashFS 载荷权限，防止再次回归。
+- 新增 `scripts/test-appimage-permissions.mjs` 单元测试并由现有 `scripts/test-appimage-release.mjs` 套件纳入 CI 验证门禁。
+
 ## 4.4.1 - 2026-11-09
 
 - 模板卡片可加入待做题单，并在主窗口或独立题单中用 VS Code 打开对应源码；保留中文、空格和井号文件名。

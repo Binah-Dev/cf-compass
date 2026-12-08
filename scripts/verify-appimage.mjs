@@ -120,6 +120,40 @@ export function verifyZsync(image, sidecar, filename) {
   assert.equal(sidecar.length - end - 2, expectedBytes, "Truncated or unexpected zsync block checksums");
 }
 
+// Check the payload's stored permissions from `unsquashfs -lln` output. Every
+// directory must be enterable and every file readable by other users, and an
+// owner-executable file must be executable by them too: sandboxes such as
+// Firejail mount the SquashFS with its stored root:root ownership and run the
+// application as an ordinary user. setuid, setgid and sticky bits are refused.
+export function checkSquashfsPermissions(listing) {
+  const entry = /^([-dlcbps])([-rwxsStT]{9})\s+\S+\s+\S+\s+\d{4}-\d{2}-\d{2} \d{2}:\d{2} (squashfs-root(?:\/.*)?)$/;
+  const problems = [];
+  let entries = 0;
+  let rootDir = false;
+  let appRun = false;
+  for (const line of listing.split(/\r?\n/)) {
+    const match = entry.exec(line);
+    if (!match) continue;
+    entries++;
+    const [, type, mode, name] = match;
+    if (type === "l") continue;
+    const others = mode.slice(6);
+    if (/[sStT]/.test(mode)) problems.push(`${name}: setuid, setgid or sticky bit (${type}${mode})`);
+    else if (others[1] === "w") problems.push(`${name}: writable by other users (${type}${mode})`);
+    else if (type === "d" && others !== "r-x") problems.push(`${name}: directory not enterable by other users (${type}${mode})`);
+    else if (type === "-" && others[0] !== "r") problems.push(`${name}: file not readable by other users (${type}${mode})`);
+    else if (type === "-" && mode[2] === "x" && others[2] !== "x") problems.push(`${name}: executable only for its owner (${type}${mode})`);
+    else if (type !== "d" && type !== "-") problems.push(`${name}: unexpected special file (${type}${mode})`);
+    if (name === "squashfs-root") rootDir = type === "d" && others === "r-x";
+    if (name === "squashfs-root/AppRun") appRun = type === "-" && others === "r-x";
+  }
+  assert.ok(entries > 0, "No SquashFS entries found in the unsquashfs listing");
+  assert.ok(rootDir, "SquashFS root directory must be enterable by every user");
+  assert.ok(appRun, "AppRun must be a regular file executable by every user");
+  assert.deepEqual(problems, [], `AppImage payload permissions would break sandboxed launches:\n${problems.slice(0, 20).join("\n")}`);
+  return { entries };
+}
+
 export async function verifyAppImageRelease(directory, channel, environment = process.env) {
   assert.ok(["stable", "none", "auto"].includes(channel), "Expected --update-channel=stable, none, or auto");
   const files = await readdir(directory);
@@ -142,6 +176,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   try {
     if (process.argv[2] === "--resolve-update-channel") {
       console.log(resolveAppImageUpdateChannel(process.argv[3]));
+    } else if (process.argv[2] === "--check-squashfs-permissions") {
+      const chunks = [];
+      for await (const chunk of process.stdin) chunks.push(chunk);
+      const { entries } = checkSquashfsPermissions(Buffer.concat(chunks).toString("utf8"));
+      console.log(`AppImage payload permissions verified for ${entries} entries`);
     } else {
       const channel = process.argv.find((arg) => arg.startsWith("--update-channel="))?.split("=")[1];
       console.log(JSON.stringify(await verifyAppImageRelease(path.resolve(process.argv[2] || "release"), channel), null, 2));
