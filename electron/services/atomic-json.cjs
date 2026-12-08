@@ -35,4 +35,11 @@ function writeAtomicJson(target, value, { pretty = true } = {}) {
   task.then(cleanup, cleanup);
   return task;
 }
-module.exports = { writeAtomicJson };
+
+async function flushAtomicJsonWrites() {
+  for (let round = 0; round < 20 && writes.size > 0; round += 1) {
+    await Promise.allSettled([...writes.values()]);
+  }
+}
+
+module.exports = { writeAtomicJson, flushAtomicJsonWrites };

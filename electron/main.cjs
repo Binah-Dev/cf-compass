@@ -19,7 +19,7 @@ function getCombinedRatingService() {
 }
 const { loadVirtualSubmissions } = require("./services/virtual-score.cjs");
 const { publicStandingsEndpoint, recoverStandingsFailure } = require("./services/codeforces-standings.cjs");
-const { writeAtomicJson } = require("./services/atomic-json.cjs");
+const { writeAtomicJson, flushAtomicJsonWrites } = require("./services/atomic-json.cjs");
 const { replayKey, findReplayEntry, summarizeProblem, enrichSession, mergeSessions } = require("./services/contest-session.cjs");
 const {
   app,
@@ -2786,12 +2786,18 @@ app.on("before-quit", (event) => {
   studyTimerQuitting = true;
   clearInterval(studyTimerInterval);
   stopStudyTimerAudio();
-  if (studyTimerService && !studyTimerQuitFlushed) {
+  if (!studyTimerQuitFlushed) {
     event.preventDefault();
-    if (!studyTimerQuitFlush) studyTimerQuitFlush = studyTimerService.getState().catch(() => undefined).finally(() => {
-      studyTimerQuitFlushed = true;
-      setImmediate(() => app.quit());
-    });
+    if (!studyTimerQuitFlush) {
+      const timerFlush = studyTimerService ? studyTimerService.getState().catch(() => undefined) : Promise.resolve();
+      studyTimerQuitFlush = Promise.allSettled([
+        timerFlush,
+        studyMutationQueue.catch(() => undefined),
+      ]).then(() => flushAtomicJsonWrites()).finally(() => {
+        studyTimerQuitFlushed = true;
+        setImmediate(() => app.quit());
+      });
+    }
   } else {
     studyTimerService?.dispose();
   }

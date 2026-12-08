@@ -385,3 +385,27 @@ test("failed atomic replacement retains the old document and recoverable new fil
   assert.equal(temporary.length, 1);
   assert.deepEqual(JSON.parse(await fsp.readFile(path.join(directory, temporary[0]), "utf8")).queue, ["1900-B"]);
 });
+test("flushAtomicJsonWrites waits for in-flight atomic writes to finish", async (t) => {
+  const fsp = require("node:fs/promises");
+  const { writeAtomicJson, flushAtomicJsonWrites } = require("../electron/services/atomic-json.cjs");
+  const base = path.join(__dirname, "..", "output", "playwright");
+  await fsp.mkdir(base, { recursive: true });
+  const directory = await fsp.mkdtemp(path.join(base, "atomic-flush-"));
+  const target = path.join(directory, "study.json");
+  const realRename = fsp.rename.bind(fsp);
+  let releaseRename;
+  const renameBlocked = new Promise((resolve) => { releaseRename = resolve; });
+  t.mock.method(fsp, "rename", async (...args) => {
+    await renameBlocked;
+    return realRename(...args);
+  });
+  const pendingWrite = writeAtomicJson(target, { ratingMode: "combined" });
+  let flushed = false;
+  const flushPromise = flushAtomicJsonWrites().then(() => { flushed = true; });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(flushed, false);
+  releaseRename();
+  await Promise.all([pendingWrite, flushPromise]);
+  assert.equal(flushed, true);
+  assert.equal(JSON.parse(await fsp.readFile(target, "utf8")).ratingMode, "combined");
+});
