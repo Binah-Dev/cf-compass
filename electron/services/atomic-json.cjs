@@ -25,7 +25,7 @@ function writeAtomicJson(target, value, { pretty = true } = {}) {
       } catch (error) {
         // Windows readers and antivirus can temporarily deny replacement.
         // Never fall back to truncating the old file to work around that lock.
-        if (attempt >= 7 || !["EPERM", "EACCES", "EBUSY"].includes(error.code)) throw error;
+        if (attempt >= 11 || !["EPERM", "EACCES", "EBUSY"].includes(error.code)) throw error;
         await new Promise((resolve) => setTimeout(resolve, Math.min(20 * 2 ** attempt, 250)));
       }
     }

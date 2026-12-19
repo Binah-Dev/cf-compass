@@ -68,10 +68,18 @@
     "test:recommendations": "node scripts/test-contest-recommendations.cjs",
     "test:codeforces-source": "node scripts/test-codeforces-source-service.cjs",
     "test:materials": "node scripts/test-material-library.cjs",
+    "test:vscode-snippets": "node --test scripts/test-vscode-snippet-service.cjs",
+    "test:backup-retention": "node --test scripts/test-backup-retention.cjs",
+    "test:template-management": "node --test scripts/test-vscode-snippet-service.cjs scripts/test-template-file-service.cjs scripts/test-snippet-conversion.cjs scripts/test-template-category-config.cjs",
+    "qa:template-category-management": "node scripts/qa-template-category-management.cjs",
+    "qa:template-backup": "node scripts/qa-template-backup.cjs",
+    "qa:template-single-instance": "node scripts/qa-template-single-instance.cjs",
+    "qa:template-quit-save": "node scripts/qa-template-quit-save.cjs",
     "test:performance": "node scripts/test-performance.mjs"
   },
   "dependencies": {
     "electron-updater": "6.8.9",
+    "jsonc-parser": "3.3.1",
     "lucide-react": "^0.468.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
@@ -83,6 +91,7 @@
     "electron": "43.4.1",
     "electron-builder": "26.15.3",
     "playwright-core": "^1.62.1",
+    "prismjs": "1.30.0",
     "vite": "^6.0.5",
     "wait-on": "^8.0.1"
   },

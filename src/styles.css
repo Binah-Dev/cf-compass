@@ -1812,7 +1812,6 @@ select:focus-visible {
 .template-card__topline,
 .template-card__meta,
 .template-card__actions,
-.template-card__actions label,
 .template-browser__resultbar {
   display: flex;
   align-items: center;
@@ -1963,8 +1962,7 @@ select:focus-visible {
   font-size: var(--font-caption); line-height: 1.45;
 }
 
-.template-language-filter select,
-.template-card__actions select {
+.template-language-filter select {
   min-width: 0;
   flex: 1;
   border: 0;
@@ -1974,8 +1972,7 @@ select:focus-visible {
   font-size: var(--font-caption); line-height: 1.45;
 }
 
-.template-language-filter select option,
-.template-card__actions select option {
+.template-language-filter select option {
   color: #e9f5fd;
   background: #102337;
 }
@@ -2176,6 +2173,56 @@ select:focus-visible {
 .template-category-card__arrow {
   color: var(--template-accent);
   opacity: 0.65;
+}
+
+.template-category-card--managed {
+  min-height: 128px;
+  padding: 12px 14px;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-rows: minmax(58px, auto) auto;
+  row-gap: 8px;
+}
+
+.template-category-card__managed-icon {
+  position: relative;
+  z-index: 1;
+}
+
+.template-category-card__open {
+  min-width: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: inherit;
+  border: 0;
+  background: transparent;
+  text-align: left;
+}
+
+.template-category-card__managed-actions {
+  grid-column: 2 / -1;
+  justify-self: end;
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.template-category-card__manage-button {
+  min-height: 32px;
+  height: 32px;
+  padding: 0 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
 }
 
 .template-level-two {
@@ -2456,19 +2503,6 @@ select:focus-visible {
   margin-top: auto;
   padding-top: 10px;
   gap: 8px;
-}
-
-.template-card__actions label {
-  min-width: 0;
-  height: 30px;
-  flex: 1 1 140px;
-  gap: 5px;
-  padding: 0 7px;
-  color: var(--text-3);
-  border: 1px solid rgba(111, 173, 213, 0.17);
-  border-radius: 7px;
-  background: rgba(5, 20, 34, 0.62);
-  font-size: var(--font-caption); line-height: 1.45;
 }
 
 .template-card__actions button {

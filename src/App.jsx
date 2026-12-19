@@ -119,7 +119,7 @@ const pageMeta = {
   review: ["复习库", "回看刷过的题，让每次 AC 都留下轨迹"],
   contests: ["赛事复盘", "正式与虚拟参赛的独立复盘、时间线和补题进度"],
   "contest-center": ["赛事中心", "浏览全部 Codeforces 场次，找到最适合现在的下一场"],
-  templates: ["模板库", "自动整理本地算法模板，点击即达 VS Code"],
+  templates: ["模板库", "管理算法源码模板与 VS Code 代码模板"],
   analytics: ["训练分析", "用真实数据看见长期进步与下一步突破口"],
   data: ["数据中心", "可靠同步、迁移并保护你的训练记录"],
 };
@@ -187,6 +187,16 @@ export default function App() {
     setPlanItems(Array.isArray(queue?.items) ? queue.items : []);
     setTemplateCompletions(queue?.templateCompletions || {});
   }, []);
+
+  useEffect(() => {
+    const protectTemplateDrafts = (event) => {
+      if (!templateUnsavedRef.current.dirty) return;
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", protectTemplateDrafts);
+    return () => window.removeEventListener("beforeunload", protectTemplateDrafts);
+  }, []);
   const [selectedTag, setSelectedTag] = useState("all");
   const [ratingRange, setRatingRange] = useState(DEFAULT_RATING_RANGE);
   const [statusFilter, setStatusFilter] = useState("all");
@@ -198,6 +208,17 @@ export default function App() {
   const [activeNav, setActiveNav] = useState(() =>
     contestDiffMockEnabled() ? "contests" : "library",
   );
+  const [templateUnsavedInfo, setTemplateUnsavedInfo] = useState({ dirty: false, kind: "" });
+  const templateUnsavedRef = useRef({ dirty: false, kind: "" });
+  const [pendingTemplateNavigation, setPendingTemplateNavigation] = useState(null);
+  const reportTemplateUnsavedChanges = useCallback((dirty, message = "") => {
+    const info = {
+      dirty: Boolean(dirty),
+      kind: dirty && message === "题意有未保存修改" ? "summary" : dirty ? "manager" : "",
+    };
+    templateUnsavedRef.current = info;
+    setTemplateUnsavedInfo(info);
+  }, []);
   const [panelOrder, setPanelOrder] = useState(loadPanelOrder);
   const [layoutResetVersion, setLayoutResetVersion] = useState(0);
   const [noteProblem, setNoteProblem] = useState(null);
@@ -577,6 +598,14 @@ export default function App() {
 
   function navigate(target) {
     const nextTarget = target === "favorites" || target === "agent" ? "library" : target;
+    if (
+      activeNav === "templates" &&
+      nextTarget !== "templates" &&
+      templateUnsavedRef.current.dirty
+    ) {
+      setPendingTemplateNavigation(nextTarget);
+      return;
+    }
     const appearanceSettings = studyData?.settings;
     if (
       appearanceSettings?.randomWallpaperOnPageChange &&
@@ -593,6 +622,15 @@ export default function App() {
     } else if (nextTarget === "library") {
       resetPage(() => setStatusFilter("all"));
     }
+  }
+
+  function discardTemplateNavigation() {
+    const target = pendingTemplateNavigation;
+    if (!target) return;
+    templateUnsavedRef.current = { dirty: false, kind: "" };
+    setTemplateUnsavedInfo({ dirty: false, kind: "" });
+    setPendingTemplateNavigation(null);
+    navigate(target);
   }
 
   async function persistStudy(next, message) {
@@ -882,6 +920,7 @@ export default function App() {
             templatePlanItems={planItems.filter((item) => item.type === "template")}
             templateCompletions={templateCompletions}
             onAddToPlan={(filePath) => addProblemToPlan(filePath, "template")}
+            onUnsavedChangesChange={reportTemplateUnsavedChanges}
           />
         ) : activeNav === "analytics" ? (
           <TrainingAnalytics data={data} />
@@ -1023,6 +1062,31 @@ export default function App() {
             onClose={() => { setAppearanceOpen(false); setAppearancePreview(null); }}
           />
         </Suspense>
+      ) : null}
+      {pendingTemplateNavigation ? (
+        <div className="template-summary-backdrop" role="presentation">
+          <section
+            className="template-summary-dialog"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="template-route-warning"
+          >
+            <header className="template-summary-dialog__header">
+              <div>
+                <span>模板库</span>
+                <h2 id="template-route-warning">{templateUnsavedInfo.kind === "summary" ? "题意有未保存修改" : "模板有未保存修改"}</h2>
+                <p>切换页面会丢弃当前草稿。</p>
+              </div>
+            </header>
+            <footer className="template-summary-dialog__footer">
+              <span>请先保存或继续编辑</span>
+              <div>
+                <button type="button" className="ghost-button" onClick={() => setPendingTemplateNavigation(null)}>继续编辑</button>
+                <button type="button" className="template-manager__danger-button" onClick={discardTemplateNavigation}>离开并丢弃</button>
+              </div>
+            </footer>
+          </section>
+        </div>
       ) : null}
       {immersive ? (
         <button

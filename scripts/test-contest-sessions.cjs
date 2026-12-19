@@ -1,6 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const vm = require("node:vm");
 const sessions = require("../electron/services/contest-session.cjs");
@@ -369,6 +370,24 @@ test("atomic persistence keeps every concurrently observed document valid", asyn
   assert.equal(results.every((result) => result.status === "fulfilled"), true);
   assert.ok(reads > 0);
   assert.equal(JSON.parse(await fsp.readFile(target, "utf8")).index, 19);
+});
+test("atomic persistence tolerates extended transient Windows rename locks", async (t) => {
+  const fsp = require("node:fs/promises");
+  const { writeAtomicJson } = require("../electron/services/atomic-json.cjs");
+  const directory = await fsp.mkdtemp(path.join(os.tmpdir(), "cf-compass-atomic-retry-"));
+  t.after(() => fsp.rm(directory, { recursive: true, force: true }));
+  const target = path.join(directory, "study.json");
+  const realRename = fsp.rename.bind(fsp);
+  let attempts = 0;
+  t.mock.method(fsp, "rename", async (...args) => {
+    attempts += 1;
+    if (attempts <= 9) throw Object.assign(new Error("temporary reader lock"), { code: "EBUSY" });
+    return realRename(...args);
+  });
+
+  await writeAtomicJson(target, { queue: ["1900-A"] });
+  assert.equal(attempts, 10);
+  assert.deepEqual(JSON.parse(await fsp.readFile(target, "utf8")).queue, ["1900-A"]);
 });
 test("failed atomic replacement retains the old document and recoverable new file", async (t) => {
   const fsp = require("node:fs/promises");
