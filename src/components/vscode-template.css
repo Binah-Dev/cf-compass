@@ -5,7 +5,7 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
   border-bottom: 1px solid rgba(112, 176, 219, 0.12);
-  background: rgba(8, 25, 43, 0.38);
+  background: rgba(8, 25, 43, calc(0.38 * var(--panel-opacity, 0.72)));
 }
 
 .template-source-switch button {

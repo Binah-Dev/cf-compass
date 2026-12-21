@@ -9,6 +9,11 @@ const { makeFixture } = require("./fixtures/contest-sessions.cjs");
 const projectRoot = path.resolve(__dirname, "..");
 const outputRoot = path.join(projectRoot, "output", "playwright", `study-timer-${Date.now()}`);
 const userDataRoot = path.join(outputRoot, "user-data");
+const avatarPattern = "https://codeforces.com/userphoto/avatar/**";
+const layoutAvatar = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+  "base64",
+);
 fs.mkdirSync(userDataRoot, { recursive: true });
 const fixture = makeFixture();
 fixture.cache.handle = "LOCAL_TIMER_QA";
@@ -62,6 +67,10 @@ async function launch() {
     stream?.on("data", (chunk) => fs.appendFileSync(path.join(outputRoot, `main-${name}.log`), chunk));
   }
   mainPage = await app.firstWindow();
+  await mainPage.route(avatarPattern, (route) =>
+    route.fulfill({ status: 200, contentType: "image/png", body: layoutAvatar }),
+  );
+  await mainPage.reload();
   watch(mainPage);
   await mainPage.setViewportSize({ width: 1500, height: 940 });
   await mainPage.waitForSelector(".app-shell");

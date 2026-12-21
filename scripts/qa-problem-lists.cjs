@@ -145,7 +145,9 @@ async function chooseList(name) {
     globalThis.__qaOpenedTemplateUrls = [];
     shell.openExternal = async (url) => { globalThis.__qaOpenedTemplateUrls.push(url); };
   }, secondRoot);
-  await page.getByRole("button", { name: "更换目录", exact: true }).click();
+  const algorithmSourceTab = page.locator(".template-source-switch [role='tab']").first();
+  if (await algorithmSourceTab.count()) await algorithmSourceTab.click();
+  await page.locator(".template-overview__actions .ghost-button").click();
   await page.waitForFunction((root) => document.querySelector(".template-root")?.title === root, secondRoot);
   await plan.locator(".study-plan-window-problem").filter({ hasText: templateName }).click();
   const urls = await app.evaluate(() => globalThis.__qaOpenedTemplateUrls);

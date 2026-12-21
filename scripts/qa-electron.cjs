@@ -7,6 +7,11 @@ const { _electron: electron } = require(
 const projectRoot = path.resolve(__dirname, "..");
 const evidenceRoot = process.env.CF_COMPASS_QA_OUTPUT || path.join(projectRoot, ".qa-output");
 const packagedExecutable = process.env.CF_COMPASS_QA_EXECUTABLE;
+const avatarPattern = "https://codeforces.com/userphoto/avatar/**";
+const layoutAvatar = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+  "base64",
+);
 const userDataRoot = path.join(
   evidenceRoot,
   `qa-contest-user-data-${Date.now()}`,
@@ -57,6 +62,10 @@ let app;
     },
   });
   const page = await app.firstWindow();
+  await page.route(avatarPattern, (route) =>
+    route.fulfill({ status: 200, contentType: "image/png", body: layoutAvatar }),
+  );
+  await page.reload();
   // Hosted Windows runners expose a narrow virtual desktop, where the responsive
   // layout intentionally hides the progress card. Pin this desktop QA to the
   // full three-column viewport it is designed to exercise.

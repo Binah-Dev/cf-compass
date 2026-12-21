@@ -8,6 +8,11 @@ const projectRoot = path.resolve(__dirname, "..");
 const outputRoot = path.join(projectRoot, ".qa-output", "issue-13");
 const userDataRoot = path.join(outputRoot, `user-data-${Date.now()}`);
 const packagedExecutable = process.env.CF_COMPASS_QA_EXECUTABLE;
+const avatarPattern = "https://codeforces.com/userphoto/avatar/**";
+const layoutAvatar = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+  "base64",
+);
 const years = Array.from({ length: 11 }, (_, index) => 2016 + index);
 
 fs.mkdirSync(userDataRoot, { recursive: true });
@@ -105,6 +110,10 @@ function assertAnchored(layout, phase) {
     env: { ...process.env, CF_COMPASS_USER_DATA: userDataRoot },
   });
   const page = await app.firstWindow();
+  await page.route(avatarPattern, (route) =>
+    route.fulfill({ status: 200, contentType: "image/png", body: layoutAvatar }),
+  );
+  await page.reload();
   page.on("pageerror", (error) => errors.push(`pageerror: ${error.message}`));
   page.on("console", (message) => {
     if (message.type() === "error") errors.push(`console: ${message.text()}`);
