@@ -6,6 +6,11 @@ const { _electron: electron } = require("playwright-core");
 const projectRoot = path.resolve(__dirname, "..");
 const outputRoot = path.join(projectRoot, "output", "playwright", "study-plan");
 const userDataRoot = path.join(outputRoot, `user-data-${Date.now()}`);
+const avatarPattern = "https://codeforces.com/userphoto/avatar/**";
+const layoutAvatar = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+  "base64",
+);
 fs.mkdirSync(userDataRoot, { recursive: true });
 fs.writeFileSync(path.join(userDataRoot, "study.json"), JSON.stringify({
   version: 1,
@@ -56,6 +61,10 @@ let app;
     env: { ...process.env, CF_COMPASS_USER_DATA: userDataRoot },
   });
   const page = await app.firstWindow();
+  await page.route(avatarPattern, (route) =>
+    route.fulfill({ status: 200, contentType: "image/png", body: layoutAvatar }),
+  );
+  await page.reload();
   await page.setViewportSize({ width: 1500, height: 940 });
   page.on("pageerror", (error) => errors.push(`pageerror: ${error.message}`));
   page.on("console", (message) => {

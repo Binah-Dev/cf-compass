@@ -7,6 +7,11 @@ const { makeReferenceFixture } = require("./fixtures/virtual-reference.cjs");
 const projectRoot = path.resolve(__dirname, "..");
 const outputRoot = path.join(projectRoot, "output", "playwright", `issue-25-${Date.now()}`);
 const userData = path.join(outputRoot, "user-data");
+const avatarPattern = "https://codeforces.com/userphoto/avatar/**";
+const layoutAvatar = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+  "base64",
+);
 fs.mkdirSync(userData, { recursive: true });
 const fixture = makeFixture();
 const write = (name, data) => fs.writeFileSync(path.join(userData, name), JSON.stringify(data, null, 2));
@@ -24,6 +29,10 @@ async function launch() {
     env: { ...process.env, CF_COMPASS_USER_DATA: userData },
   });
   page = await app.firstWindow();
+  await page.route(avatarPattern, (route) =>
+    route.fulfill({ status: 200, contentType: "image/png", body: layoutAvatar }),
+  );
+  await page.reload();
   const referenceFixture = makeReferenceFixture();
   await app.evaluate((_electron, fixture) => {
     globalThis.fetch = async (url) => ({ ok: true, json: async () => ({ status: "OK",
