@@ -96,6 +96,7 @@ function ProblemRow({ problem, stats, isFavorite, isPlanned, onToggleFavorite, o
 
 export default function ProblemWorkspace({
   problems,
+  allProblems,
   problemLists = [],
   selectedProblemListId = "",
   onSelectProblemList,
@@ -131,7 +132,7 @@ export default function ProblemWorkspace({
           <h2 data-i18n-preserve={selectedProblemListId ? "" : undefined}>{selectedTagLabel}</h2>
         </div>
         <div className="workspace-topline__lists">
-          <ProblemListsControl lists={problemLists} selectedId={selectedProblemListId} onSelect={onSelectProblemList} onChange={onProblemListsChange} problem={listProblem} onCloseProblem={() => setListProblem(null)} />
+          <ProblemListsControl lists={problemLists} selectedId={selectedProblemListId} onSelect={onSelectProblemList} onChange={onProblemListsChange} problem={listProblem} allProblems={allProblems} onCloseProblem={() => setListProblem(null)} />
           <span className="result-count">
             <strong>{formatNumber(totalFiltered)}</strong> 道匹配题目
           </span>

@@ -51,6 +51,7 @@ export default function DataCenter({
   onSettingsChange,
   onToast,
 }) {
+  const english = getCurrentLocale() === "en-US";
   const settings = studyData.settings;
   const activity = status?.activity || [];
   const [aiConfig, setAiConfig] = useState(DEFAULT_AI_CONFIG);
@@ -210,7 +211,7 @@ export default function DataCenter({
           <div className="transfer-actions">
             <button type="button" onClick={onExport}>
               <span className="transfer-icon"><Download size={19} /></span>
-              <span><strong>导出全部数据</strong><small>题库、收藏、笔记、复习进度</small></span>
+              <span><strong>导出全部数据</strong><small>{english ? "Problemset, favorites, notes, review progress, and template settings" : "题库、收藏、笔记、复习进度和模板设置"}</small></span>
             </button>
             <button type="button" onClick={onImport}>
               <span className="transfer-icon"><Upload size={19} /></span>
@@ -221,6 +222,9 @@ export default function DataCenter({
               <span><strong>打开备份文件夹</strong><small>{status?.backupDirectory || "本地数据目录"}</small></span>
             </button>
           </div>
+          <p className="transfer-card__note">{english
+            ? "Template settings, including categories, summaries, and connected folders, are restored with data export and import. Template source files stay in the external folder you selected and are not copied into the backup."
+            : "模板设置（分类、题目大意和已连接目录）会随数据导出和导入恢复。模板源码保留在你选择的外部目录中，不会复制进备份文件。"}</p>
           <div className="settings-box">
             <div>
               <span><strong>自动同步</strong><small>启动超时检查，运行期间定时同步</small></span>

@@ -18,7 +18,10 @@
 .problem-list-dialog .problem-list-error { color: #ffa3b5; }
 .problem-list-name { display: grid; gap: 9px; margin-top: 24px; color: #b7cedd; font-size: 13px; }
 .problem-list-name input { width: 100%; min-width: 0; padding: 11px 12px; color: #e1f2fa; border: 1px solid #36576d; border-radius: 9px; background: #071a29; }
+.problem-list-search { display: grid; gap: 9px; margin: 18px 0 12px; color: #b7cedd; font-size: 13px; }
+.problem-list-search input { width: 100%; min-width: 0; padding: 11px 12px; color: #e1f2fa; border: 1px solid #36576d; border-radius: 9px; background: #071a29; }
 .problem-list-dialog footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 22px; }
+.problem-list-dialog footer > span { align-self: center; margin-right: auto; color: #a1b6c8; font-size: 12px; }
 .problem-list-picker { display: grid; gap: 7px; max-height: 330px; overflow: auto; }
 .problem-list-picker > button { min-height: 48px; display: flex; align-items: center; gap: 10px; padding: 10px; color: #dceef7; border: 1px solid var(--line); border-radius: 9px; background: rgba(50, 114, 148, .1); text-align: left; }
 .problem-list-picker > button[aria-pressed="true"] { border-color: #4aa589; background: rgba(53, 166, 125, .12); }

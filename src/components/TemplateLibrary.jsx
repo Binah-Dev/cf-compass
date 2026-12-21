@@ -1,5 +1,6 @@
 import {
   ArrowLeft,
+  Braces,
   CheckCircle2,
   ChevronRight,
   CircleAlert,
@@ -10,28 +11,46 @@ import {
   FolderKanban,
   FolderOpen,
   Pencil,
+  Plus,
   RefreshCw,
   Save,
   Search,
+  Settings2,
   Sparkles,
   Tags,
+  Trash2,
   X,
 } from "lucide-react";
-import { useDeferredValue, useEffect, useMemo, useState } from "react";
+import katex from "katex";
+import "katex/dist/katex.min.css";
+import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import PlanQueueButton from "./PlanQueueButton";
 import {
   changeTemplateCategory,
   chooseTemplateLibraryFolder,
+  chooseVsCodeSnippetFolder,
   formatTemplateSize,
   loadTemplateLibrary,
+  loadVsCodeSnippetLibrary,
+  deleteTemplateCategory,
   openTemplateFile,
   refreshTemplateLibrary,
   saveTemplateSummary,
 } from "../lib/templates";
 import {
+  TEMPLATE_SUMMARY_MAX_LENGTH,
   optimizeTemplateSummaryFormat,
   parseTemplateSummary,
 } from "../lib/template-summary-format";
+import CreateVsCodeTemplateDialog from "./CreateVsCodeTemplateDialog";
+import CreateAlgorithmTemplateDialog from "./CreateAlgorithmTemplateDialog";
+import CreateTemplateCategoryDialog from "./CreateTemplateCategoryDialog";
+import TemplateCategorySelect from "./TemplateCategorySelect";
+import TemplateCodePreview from "./TemplateCodePreview";
+import { useI18n } from "../i18n";
+import "./vscode-template.css";
+
+const TemplateManagerDialog = lazy(() => import("./TemplateManagerDialog"));
 
 const CATEGORY_DESCRIPTIONS = {
   "dynamic-programming": "状态转移、背包、数位与区间 DP",
@@ -55,9 +74,9 @@ const CATEGORY_DESCRIPTIONS = {
   constructive: "构造方案、规律组织与特殊输出",
   randomized: "随机增量、模拟退火与概率算法",
   offline: "莫队、CDQ、整体二分与离线询问",
-  misc: "专题技巧与尚未单独成库的模板",
   unclassified: "等待你确认归属的源码模板",
 };
+const CUSTOM_CATEGORY_DESCRIPTION_FALLBACK = "自定义分组，源码文件保留在原位置";
 
 function TemplateSkeleton() {
   return (
@@ -76,23 +95,30 @@ function sourceLabel(source) {
   return "等待整理";
 }
 
-const SUPERSCRIPT_TO_TEXT = {
-  "⁰": "0", "¹": "1", "²": "2", "³": "3", "⁴": "4",
-  "⁵": "5", "⁶": "6", "⁷": "7", "⁸": "8", "⁹": "9",
-  "⁺": "+", "⁻": "−", "⁼": "=", "ⁿ": "n", "ⁱ": "i",
-};
-
 function SummaryContent({ value }) {
-  const parts = String(value || "").split(/([⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼ⁿⁱ]+)/g);
+  const parts = String(value || "").split(/(\$[^$\n]+\$)/g);
   return parts.map((part, index) => {
     if (!part) return null;
-    if (/^[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼ⁿⁱ]+$/.test(part)) {
-      const exponent = [...part].map((character) => SUPERSCRIPT_TO_TEXT[character]).join("");
-      return (
-        <sup className="template-summary-dialog__exponent" key={`${part}-${index}`}>
-          {exponent}
-        </sup>
-      );
+    if (part.startsWith("$") && part.endsWith("$")) {
+      const math = part.slice(1, -1);
+      try {
+        return (
+          <span
+            className="template-summary-dialog__math"
+            key={`${part}-${index}`}
+            dangerouslySetInnerHTML={{
+              __html: katex.renderToString(math, {
+                throwOnError: true,
+                strict: false,
+                trust: false,
+                output: "html",
+              }),
+            }}
+          />
+        );
+      } catch {
+        return <code className="template-summary-dialog__math-error" key={`${part}-${index}`}>{part}</code>;
+      }
     }
     return part;
   });
@@ -105,17 +131,34 @@ function SummaryReader({ value }) {
       {sections.map((section, index) => (
         <section key={`${section.heading}-${index}`}>
           <h3>{section.heading}</h3>
-          <p><SummaryContent value={section.content} /></p>
+          {section.kind === "code" ? (
+            <pre><code>{section.content}</code></pre>
+          ) : (
+            <p><SummaryContent value={section.content} /></p>
+          )}
         </section>
       ))}
     </article>
   );
 }
 
-export default function TemplateLibrary({ onToast, templatePlanItems = [], templateCompletions = {}, onAddToPlan }) {
+export default function TemplateLibrary({ onToast, templatePlanItems = [], templateCompletions = {}, onAddToPlan, onUnsavedChangesChange }) {
+  const { t } = useI18n();
   const [library, setLibrary] = useState(null);
+  const [vsCodeLibrary, setVsCodeLibrary] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [vsCodeLoading, setVsCodeLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [templateSource, setTemplateSource] = useState("algorithm");
+  const [createAlgorithmTemplateOpen, setCreateAlgorithmTemplateOpen] = useState(false);
+  const [createTemplateCategoryOpen, setCreateTemplateCategoryOpen] = useState(false);
+  const [editingTemplateCategory, setEditingTemplateCategory] = useState(null);
+  const [templateCategoryToDelete, setTemplateCategoryToDelete] = useState(null);
+  const [deletingTemplateCategoryId, setDeletingTemplateCategoryId] = useState(null);
+  const [createVsCodeTemplateOpen, setCreateVsCodeTemplateOpen] = useState(false);
+  const [templateManagerOpen, setTemplateManagerOpen] = useState(false);
+  const [templateManagerSelection, setTemplateManagerSelection] = useState(null);
+  const [managerUnsavedTitle, setManagerUnsavedTitle] = useState("");
   const [search, setSearch] = useState("");
   const [categoryId, setCategoryId] = useState("all");
   const [language, setLanguage] = useState("all");
@@ -123,24 +166,78 @@ export default function TemplateLibrary({ onToast, templatePlanItems = [], templ
   const [summaryDialogId, setSummaryDialogId] = useState(null);
   const [summaryEditing, setSummaryEditing] = useState(false);
   const [summaryDraft, setSummaryDraft] = useState("");
+  const [summaryOriginalDraft, setSummaryOriginalDraft] = useState("");
   const [savingSummaryId, setSavingSummaryId] = useState(null);
   const [summaryOptimized, setSummaryOptimized] = useState(false);
   const deferredSearch = useDeferredValue(search.trim().toLocaleLowerCase("zh-CN"));
   const [renderBatch, setRenderBatch] = useState({ source: null, count: 60 });
+  const libraryRef = useRef(library);
+  const vsCodeLibraryRef = useRef(vsCodeLibrary);
+  const templateSourceRef = useRef(templateSource);
+  const algorithmRequestRef = useRef(0);
+  const vsCodeRequestRef = useRef(0);
+  libraryRef.current = library;
+  vsCodeLibraryRef.current = vsCodeLibrary;
+  templateSourceRef.current = templateSource;
+  const reportManagerUnsavedChanges = useCallback((dirty, title) => {
+    setManagerUnsavedTitle(dirty ? title || "有未保存修改" : "");
+  }, []);
   const reviewByPath = useMemo(() => new Map(templatePlanItems.map((item) => [item.filePath, item])), [templatePlanItems]);
   const plannedTemplatePaths = new Set(templatePlanItems.filter((item) => item.status !== "done").map((item) => item.filePath));
   const reviewedCount = (library?.items || []).filter((item) => (templateCompletions[item.planKey] || 0) > 0).length;
   const pendingReviewCount = (library?.items || []).filter((item) => reviewByPath.get(item.filePath)?.status === "pending").length;
 
+  function updateLibrary(nextLibrary) {
+    algorithmRequestRef.current += 1;
+    libraryRef.current = nextLibrary;
+    setLibrary(nextLibrary);
+  }
+
+  function replaceLibrary(nextLibrary) {
+    libraryRef.current = nextLibrary;
+    setLibrary(nextLibrary);
+  }
+
+  function updateVsCodeLibrary(nextLibrary) {
+    vsCodeRequestRef.current += 1;
+    vsCodeLibraryRef.current = nextLibrary;
+    setVsCodeLibrary(nextLibrary);
+  }
+
   useEffect(() => {
     let alive = true;
+    const requestId = ++algorithmRequestRef.current;
     loadTemplateLibrary()
       .then((result) => {
-        if (alive) setLibrary(result);
+        if (alive && requestId === algorithmRequestRef.current) {
+          libraryRef.current = result;
+          setLibrary(result);
+          algorithmRequestRef.current += 1;
+        }
       })
       .catch((error) => onToast("error", error.message || "模板库扫描失败"))
       .finally(() => {
         if (alive) setLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [onToast]);
+
+  useEffect(() => {
+    let alive = true;
+    const requestId = ++vsCodeRequestRef.current;
+    loadVsCodeSnippetLibrary()
+      .then((result) => {
+        if (alive && requestId === vsCodeRequestRef.current) {
+          vsCodeLibraryRef.current = result;
+          setVsCodeLibrary(result);
+          vsCodeRequestRef.current += 1;
+        }
+      })
+      .catch((error) => onToast("error", error.message || "VS Code 模板读取失败"))
+      .finally(() => {
+        if (alive) setVsCodeLoading(false);
       });
     return () => {
       alive = false;
@@ -155,6 +252,16 @@ export default function TemplateLibrary({ onToast, templatePlanItems = [], templ
     () => [...new Set((library?.items || []).map((item) => item.language))].sort(),
     [library?.items],
   );
+  const vsCodeLanguages = useMemo(
+    () => [...new Set((vsCodeLibrary?.snippets || []).flatMap((item) => item.languages))].sort(),
+    [vsCodeLibrary?.snippets],
+  );
+  const languageOptions = templateSource === "algorithm" ? languages : vsCodeLanguages;
+  const hasGlobalSnippets = templateSource === "vscode" && vsCodeLibrary?.snippets.some((item) => !item.languages.length);
+  useEffect(() => {
+    if (language === "all" || languageOptions.includes(language) || (language === "global" && hasGlobalSnippets)) return;
+    setLanguage("all");
+  }, [language, languageOptions, hasGlobalSnippets]);
   const categoryLibraries = useMemo(() => {
     const sourceItems = library?.items || [];
     return (library?.categories || []).map((category) => {
@@ -181,6 +288,20 @@ export default function TemplateLibrary({ onToast, templatePlanItems = [], templ
     }
     return result;
   }, [library?.items, categoryId, language, deferredSearch, categoryMap]);
+  const visibleVsCodeSnippets = useMemo(() => {
+    const snippets = vsCodeLibrary?.snippets || [];
+    return snippets.filter((snippet) => {
+      if (language !== "all") {
+        if (language === "global") {
+          if (snippet.languages.length) return false;
+        } else if (!snippet.languages.includes(language)) return false;
+      }
+      if (!deferredSearch) return true;
+      const haystack = `${snippet.name} ${snippet.fileName} ${snippet.prefixes.join(" ")} ${snippet.languages.join(" ")} ${snippet.scopes.join(" ")} ${snippet.description} ${snippet.body}`
+        .toLocaleLowerCase("zh-CN");
+      return haystack.includes(deferredSearch);
+    });
+  }, [vsCodeLibrary?.snippets, language, deferredSearch]);
   const renderCount = renderBatch.source === visibleItems ? renderBatch.count : 60;
   const activeCategory = categoryId === "all" ? null : categoryMap.get(categoryId);
   const showCategoryLibraries = categoryId === "all" && !deferredSearch;
@@ -188,26 +309,71 @@ export default function TemplateLibrary({ onToast, templatePlanItems = [], templ
     () => (library?.items || []).find((item) => item.id === summaryDialogId) || null,
     [library?.items, summaryDialogId],
   );
+  const summarySavedValue = selectedSummaryItem?.summary || "";
+  const summaryDirty = summaryEditing && summaryDraft !== summarySavedValue;
+  const hasUnsavedTemplateChanges = Boolean(managerUnsavedTitle || summaryDirty);
+  const unsavedTemplateMessage = managerUnsavedTitle || (summaryDirty ? "题意有未保存修改" : "");
+
+  useLayoutEffect(() => {
+    onUnsavedChangesChange?.(hasUnsavedTemplateChanges, unsavedTemplateMessage);
+  }, [hasUnsavedTemplateChanges, onUnsavedChangesChange, unsavedTemplateMessage]);
+
+  useLayoutEffect(() => () => {
+    onUnsavedChangesChange?.(false, "");
+  }, [onUnsavedChangesChange]);
+
+  const closeSummaryDialog = useCallback(({ confirmDiscard = true } = {}) => {
+    if (savingSummaryId === selectedSummaryItem?.id) return;
+    if (confirmDiscard && summaryDirty) {
+      if (!window.confirm(t("题意有未保存修改，关闭会丢弃草稿。"))) return;
+    }
+    setSummaryDialogId(null);
+    setSummaryEditing(false);
+    setSummaryDraft("");
+    setSummaryOptimized(false);
+  }, [savingSummaryId, selectedSummaryItem?.id, summaryDirty, t]);
 
   useEffect(() => {
     if (!summaryDialogId) return undefined;
     const closeOnEscape = (event) => {
-      if (event.key === "Escape") {
-        setSummaryDialogId(null);
-        setSummaryEditing(false);
-        setSummaryDraft("");
-      }
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      closeSummaryDialog();
     };
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [summaryDialogId]);
+  }, [closeSummaryDialog, summaryDialogId]);
 
   async function handleRefresh() {
+    const sourceAtStart = templateSource;
     setRefreshing(true);
     try {
-      const result = await refreshTemplateLibrary();
-      setLibrary(result);
-      onToast("success", `模板库已刷新，共发现 ${result.summary.total} 个源码模板`);
+      if (sourceAtStart === "algorithm") {
+        const requestId = ++algorithmRequestRef.current;
+        const rootAtStart = libraryRef.current?.root || null;
+        const result = await refreshTemplateLibrary();
+        if (
+          requestId !== algorithmRequestRef.current ||
+          templateSourceRef.current !== sourceAtStart ||
+          (rootAtStart && libraryRef.current?.root !== rootAtStart) ||
+          (rootAtStart && result.root !== rootAtStart)
+        ) return;
+        updateLibrary(result);
+        onToast("success", `模板库已刷新，共发现 ${result.summary.total} 个源码模板`);
+      } else {
+        const requestId = ++vsCodeRequestRef.current;
+        const rootAtStart = vsCodeLibraryRef.current?.root || null;
+        const result = await loadVsCodeSnippetLibrary();
+        if (
+          requestId !== vsCodeRequestRef.current ||
+          templateSourceRef.current !== sourceAtStart ||
+          (rootAtStart && vsCodeLibraryRef.current?.root !== rootAtStart) ||
+          (rootAtStart && result.root !== rootAtStart)
+        ) return;
+        updateVsCodeLibrary(result);
+        onToast("success", "VS Code 模板已刷新");
+      }
     } catch (error) {
       onToast("error", error.message || "模板库刷新失败");
     } finally {
@@ -219,7 +385,7 @@ export default function TemplateLibrary({ onToast, templatePlanItems = [], templ
     try {
       const result = await chooseTemplateLibraryFolder();
       if (result?.canceled) return;
-      setLibrary(result.library);
+      updateLibrary(result.library);
       setCategoryId("all");
       setLanguage("all");
       onToast("success", `已连接模板库：${result.library.root}`);
@@ -228,11 +394,117 @@ export default function TemplateLibrary({ onToast, templatePlanItems = [], templ
     }
   }
 
+  async function handleChooseVsCodeFolder() {
+    try {
+      const result = await chooseVsCodeSnippetFolder();
+      if (result?.canceled) return;
+      updateVsCodeLibrary(result.library);
+      setLanguage("all");
+      onToast("success", "已连接 VS Code 模板目录");
+    } catch (error) {
+      onToast("error", error.message || "无法连接该 VS Code 模板目录");
+    }
+  }
+
+  function handleTemplateSourceChange(nextSource) {
+    setTemplateSource(nextSource);
+    setSearch("");
+    setLanguage("all");
+    setCategoryId("all");
+  }
+
+  function handleVsCodeTemplateSaved(result) {
+    if (result.library) updateVsCodeLibrary(result.library);
+    setTemplateSource("vscode");
+    setSearch("");
+    setLanguage("all");
+    setCreateVsCodeTemplateOpen(false);
+    if (result.refreshWarning) onToast("info", result.refreshWarning);
+    else onToast("success", "模板已保存到 cf-compass.code-snippets，可在 VS Code 中通过触发词使用");
+  }
+
+  function handleAlgorithmTemplateSaved(result) {
+    if (result.library) updateLibrary(result.library);
+    setTemplateSource("algorithm");
+    setCategoryId("all");
+    setLanguage("all");
+    setSearch("");
+    setCreateAlgorithmTemplateOpen(false);
+    if (result.refreshWarning) onToast("info", result.refreshWarning);
+    else onToast("success", "算法源码模板已保存到当前模板目录");
+  }
+
+  function handleTemplateCategorySaved(result, name, editing = false) {
+    if (result?.root === libraryRef.current?.root) replaceLibrary(result);
+    setTemplateSource("algorithm");
+    setCreateTemplateCategoryOpen(false);
+    setEditingTemplateCategory(null);
+    if (editing) {
+      onToast("success", `自定义模板库“${name}”已保存`);
+      return;
+    }
+    setCategoryId("all");
+    setLanguage("all");
+    setSearch("");
+    onToast("success", `已新建自定义模板库“${name}”，可通过模板卡片上的“归类”将源码加入其中`);
+  }
+
+  function openEditTemplateCategory(category) {
+    setCreateTemplateCategoryOpen(false);
+    setEditingTemplateCategory(category);
+  }
+
+  async function handleTemplateCategoryDelete() {
+    if (!templateCategoryToDelete) return;
+    const category = templateCategoryToDelete;
+    setDeletingTemplateCategoryId(category.id);
+    try {
+      const result = await deleteTemplateCategory(category.id);
+      if (result?.root === libraryRef.current?.root) replaceLibrary(result);
+      setCategoryId((currentId) => currentId === category.id ? "all" : currentId);
+      setTemplateCategoryToDelete(null);
+      onToast("success", `已删除“${category.label}”，其中源码已转入“待整理”`);
+    } catch (error) {
+      onToast("error", error.message || "自定义模板库删除失败");
+    } finally {
+      setDeletingTemplateCategoryId(null);
+    }
+  }
+
+  function openCreateTemplate() {
+    if (templateSource === "algorithm") setCreateAlgorithmTemplateOpen(true);
+    else setCreateVsCodeTemplateOpen(true);
+  }
+
+  function openTemplateManager(source, locator = null) {
+    setTemplateManagerSelection({ source, locator });
+    setTemplateManagerOpen(true);
+  }
+
+  function handleTemplateManagerUpdated(result) {
+    if (result?.library) setLibrary(result.library);
+    if (result?.vsCodeLibrary) setVsCodeLibrary(result.vsCodeLibrary);
+    if (result?.selected?.source) {
+      setTemplateSource(result.selected.source);
+      setLanguage("all");
+      setCategoryId("all");
+      setSearch("");
+      setTemplateManagerSelection({ source: result.selected.source, locator: result.selected });
+    }
+  }
+
   async function handleCategoryChange(item, nextCategoryId) {
+    const rootAtStart = libraryRef.current?.root || "";
+    const requestId = ++algorithmRequestRef.current;
     setChangingId(item.id);
     try {
-      const result = await changeTemplateCategory(item.relativePath, nextCategoryId);
-      setLibrary(result);
+      const result = await changeTemplateCategory(item.relativePath, nextCategoryId, rootAtStart);
+      if (
+        requestId !== algorithmRequestRef.current ||
+        libraryRef.current?.root !== rootAtStart ||
+        result?.root !== rootAtStart
+      ) return;
+      updateLibrary(result);
       onToast("success", `“${item.title}”已归入${categoryMap.get(nextCategoryId)?.label || "新分类"}`);
     } catch (error) {
       onToast("error", error.message || "分类保存失败");
@@ -253,20 +525,14 @@ export default function TemplateLibrary({ onToast, templatePlanItems = [], templ
   function openSummaryDialog(item) {
     setSummaryDialogId(item.id);
     setSummaryDraft(item.summary || "");
+    setSummaryOriginalDraft(item.summary || "");
     setSummaryEditing(!item.summary);
-    setSummaryOptimized(false);
-  }
-
-  function closeSummaryDialog() {
-    setSummaryDialogId(null);
-    setSummaryEditing(false);
-    setSummaryDraft("");
     setSummaryOptimized(false);
   }
 
   function cancelSummaryEdit() {
     if (!selectedSummaryItem?.summary) {
-      closeSummaryDialog();
+      closeSummaryDialog({ confirmDiscard: false });
       return;
     }
     setSummaryDraft(selectedSummaryItem.summary);
@@ -275,6 +541,7 @@ export default function TemplateLibrary({ onToast, templatePlanItems = [], templ
   }
 
   function handleSummaryOptimize() {
+    if (!summaryOptimized) setSummaryOriginalDraft(summaryDraft || selectedSummaryItem?.summary || "");
     const optimized = optimizeTemplateSummaryFormat(summaryDraft || selectedSummaryItem?.summary);
     if (!optimized) {
       onToast("info", "先填写题目大意，再使用自动整理");
@@ -288,15 +555,24 @@ export default function TemplateLibrary({ onToast, templatePlanItems = [], templ
   }
 
   async function handleSummarySave(item) {
+    if (!item || savingSummaryId === item.id) return;
+    const rootAtStart = libraryRef.current?.root || "";
     setSavingSummaryId(item.id);
+    const requestId = ++algorithmRequestRef.current;
     try {
       const normalizedDraft = summaryDraft.trim()
         ? optimizeTemplateSummaryFormat(summaryDraft)
         : "";
-      const result = await saveTemplateSummary(item.relativePath, normalizedDraft);
-      setLibrary(result);
+      const result = await saveTemplateSummary(item.relativePath, normalizedDraft, rootAtStart);
+      if (
+        requestId !== algorithmRequestRef.current ||
+        libraryRef.current?.root !== rootAtStart ||
+        result?.root !== rootAtStart
+      ) return;
+      updateLibrary(result);
       const savedItem = result.items.find((candidate) => candidate.id === item.id);
       setSummaryDraft(savedItem?.summary || "");
+      setSummaryOriginalDraft(savedItem?.summary || "");
       setSummaryEditing(false);
       setSummaryOptimized(false);
       onToast(
@@ -312,39 +588,170 @@ export default function TemplateLibrary({ onToast, templatePlanItems = [], templ
     }
   }
 
+  function renderTemplateCategoryCard(category) {
+    const categoryDescription = category.custom
+      ? category.description || CUSTOM_CATEGORY_DESCRIPTION_FALLBACK
+      : CATEGORY_DESCRIPTIONS[category.id] || "本地算法源码模板";
+    const preview = category.items.length
+      ? category.items.slice(0, 3).map((item) => item.title).join(" · ")
+      : "暂无模板，可通过卡片上的归类加入";
+    const reviewed = category.items.filter(
+      (item) => (templateCompletions[item.planKey] || 0) > 0,
+    ).length;
+    const categoryBody = (
+      <span className="template-category-card__body">
+        <strong>{category.label}</strong>
+        <small>
+          {category.custom && category.description
+            ? <span data-i18n-preserve>{category.description}</span>
+            : categoryDescription}
+        </small>
+        <span data-i18n-preserve>{preview}</span>
+      </span>
+    );
+    const categoryCount = (
+      <span className="template-category-card__count">
+        <strong>{category.items.length}</strong>
+        <small>个模板</small>
+        <small>{reviewed} 已复习</small>
+      </span>
+    );
+
+    if (category.custom) {
+      return (
+        <div
+          className={`template-category-card template-category-card--${category.tone} template-category-card--managed ${category.items.length ? "" : "is-empty"}`}
+          key={category.id}
+        >
+          <span className="template-category-card__icon template-category-card__managed-icon">
+            <FolderKanban size={21} />
+          </span>
+          <button
+            type="button"
+            className="template-category-card__open"
+            onClick={() => setCategoryId(category.id)}
+            aria-label={`打开模板分类 ${category.label}`}
+            data-template-category
+          >
+            {categoryBody}
+            <ChevronRight size={18} className="template-category-card__arrow" />
+          </button>
+          {categoryCount}
+          <div className="template-category-card__managed-actions">
+            <button
+              type="button"
+              className="ghost-button template-category-card__manage-button"
+              title={`编辑 ${category.label}`}
+              aria-label={`编辑 ${category.label}`}
+              onClick={() => openEditTemplateCategory(category)}
+            >
+              <Pencil size={14} /> 编辑
+            </button>
+            <button
+              type="button"
+              className="template-manager__delete-button template-category-card__manage-button"
+              title={`删除 ${category.label}`}
+              aria-label={`删除 ${category.label}`}
+              onClick={() => setTemplateCategoryToDelete(category)}
+            >
+              <Trash2 size={14} /> 删除
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <button
+        type="button"
+        className={`template-category-card template-category-card--${category.tone} ${category.items.length ? "" : "is-empty"}`}
+        key={category.id}
+        onClick={() => setCategoryId(category.id)}
+        data-template-category
+      >
+        <span className="template-category-card__icon"><FolderKanban size={21} /></span>
+        {categoryBody}
+        {categoryCount}
+        <ChevronRight size={18} className="template-category-card__arrow" />
+      </button>
+    );
+  }
+
   return (
     <main className="feature-page template-library-page">
-      <section className="template-overview" aria-label="模板库概览">
+      <section
+        className={`template-overview ${templateSource === "vscode" ? "template-overview--vscode" : ""}`}
+        aria-label="模板库概览"
+      >
         <div className="template-overview__intro">
           <span className="template-overview__mark"><CodeXml size={22} /></span>
           <div>
-            <h2>我的算法工具箱</h2>
-            <p>模板可加入待做，完成后同步记录复习进度。</p>
-            <div className="template-review-progress" aria-label="模板复习进度">
-              <span>已复习</span><strong>{reviewedCount} / {library?.items.length || 0}</strong>
-              <progress aria-label="模板复习完成比例" value={reviewedCount} max={library?.items.length || 1} />
-              <span>{pendingReviewCount} 待复习</span>
-            </div>
+            <h2>{templateSource === "algorithm" ? "我的算法工具箱" : "VS Code 模板"}</h2>
+            {templateSource === "algorithm" ? (
+              <>
+                <p>模板可加入待做，完成后同步记录复习进度，也可在 CF Compass 中直接编辑源码。</p>
+                <div className="template-review-progress" aria-label="模板复习进度">
+                  <span>已复习</span><strong>{reviewedCount} / {library?.items.length || 0}</strong>
+                  <progress aria-label="模板复习完成比例" value={reviewedCount} max={library?.items.length || 1} />
+                  <span>{pendingReviewCount} 待复习</span>
+                </div>
+              </>
+            ) : (
+              <p>此处显示已连接的 VS Code 片段目录。模板可在 CF Compass 中直接编辑，保存后仍可在 VS Code 中输入触发词使用。</p>
+            )}
           </div>
         </div>
         <div className="template-overview__stats">
-          <div><Files size={16} /><span>模板总数<strong>{library?.summary.total || 0}</strong></span></div>
-          <div><Tags size={16} /><span>已分类<strong>{library?.summary.classified || 0}</strong></span></div>
-          <div><FileText size={16} /><span>已写大意<strong>{library?.summary.summarized || 0}</strong></span></div>
+          {templateSource === "algorithm" ? (
+            <>
+              <div><Files size={16} /><span>模板总数<strong>{library?.summary.total || 0}</strong></span></div>
+              <div><Tags size={16} /><span>已分类<strong>{library?.summary.classified || 0}</strong></span></div>
+              <div><FileText size={16} /><span>已写大意<strong>{library?.summary.summarized || 0}</strong></span></div>
+            </>
+          ) : (
+            <>
+              <div><Files size={16} /><span>代码模板<strong>{vsCodeLibrary?.total || 0}</strong></span></div>
+              <div><FileText size={16} /><span>模板文件<strong>{vsCodeLibrary?.fileCount || 0}</strong></span></div>
+              <div><Tags size={16} /><span>覆盖语言<strong>{vsCodeLanguages.length}</strong></span></div>
+            </>
+          )}
         </div>
         <div className="template-overview__actions">
-          <button type="button" className="ghost-button" onClick={handleChooseFolder}>
-            <FolderOpen size={16} /> 更换目录
-          </button>
           <button
             type="button"
-            className="primary-button template-refresh-button"
+            className="primary-button template-refresh-button template-main-action"
             onClick={handleRefresh}
-            disabled={refreshing}
+            disabled={refreshing || (templateSource === "vscode" && vsCodeLoading)}
           >
             <RefreshCw size={16} className={refreshing ? "is-spinning" : ""} />
             {refreshing ? "正在扫描" : "刷新模板"}
           </button>
+          <button
+            type="button"
+            className="primary-button template-refresh-button template-main-action"
+            onClick={() => openTemplateManager(templateSource)}
+          >
+            <Settings2 size={16} /> 管理模板
+          </button>
+          <button
+            type="button"
+            className="primary-button template-refresh-button template-main-action"
+            onClick={openCreateTemplate}
+            disabled={templateSource === "algorithm"
+              ? loading || typeof window.cfBridge?.createAlgorithmTemplate !== "function"
+              : vsCodeLoading || !vsCodeLibrary?.root || typeof window.cfBridge?.createVsCodeTemplate !== "function"}
+          >
+            <Plus size={16} /> 新建模板
+          </button>
+          {templateSource === "algorithm" ? (
+            <button type="button" className="ghost-button" onClick={handleChooseFolder}>
+              <FolderOpen size={16} /> 更改目录
+            </button>
+          ) : (
+            <button type="button" className="ghost-button" onClick={handleChooseVsCodeFolder}>
+              <FolderOpen size={16} /> {vsCodeLibrary?.exists ? "更改目录" : "选择目录"}
+            </button>
+          )}
         </div>
       </section>
 
@@ -355,7 +762,7 @@ export default function TemplateLibrary({ onToast, templatePlanItems = [], templ
             <input
               value={search}
               onChange={(event) => setSearch(event.target.value)}
-              placeholder="搜索名称、题目大意、路径或算法分类"
+              placeholder={templateSource === "algorithm" ? "搜索名称、题目大意、路径或算法分类" : "搜索模板名称、触发词、语言或代码"}
               data-template-search
             />
             <kbd>Ctrl K</kbd>
@@ -364,23 +771,73 @@ export default function TemplateLibrary({ onToast, templatePlanItems = [], templ
             <span>语言</span>
             <select value={language} onChange={(event) => setLanguage(event.target.value)}>
               <option value="all">全部</option>
-              {languages.map((item) => <option key={item} value={item}>{item}</option>)}
+              {languageOptions.map((item) => <option key={item} value={item}>{item}</option>)}
+              {hasGlobalSnippets ? (
+                <option value="global">全局</option>
+              ) : null}
             </select>
           </label>
-          <span className="template-root" title={library?.root || ""}>
-            <FolderOpen size={15} /> {library?.root || "未连接模板目录"}
+          <span className="template-root" title={templateSource === "algorithm" ? library?.root || "" : vsCodeLibrary?.root || ""}>
+            <FolderOpen size={15} /> {templateSource === "algorithm" ? library?.root || "未连接模板目录" : vsCodeLibrary?.root || "未连接 VS Code 目录"}
           </span>
         </div>
+        {templateSource === "algorithm" && library?.truncated ? (
+          <p className="template-vscode-notice">已扫描 2000 个源码模板，目录中可能还有未显示的文件。</p>
+        ) : null}
 
+        <div className="template-source-switch" role="tablist" aria-label="模板来源">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={templateSource === "algorithm"}
+            className={templateSource === "algorithm" ? "is-active" : ""}
+            onClick={() => handleTemplateSourceChange("algorithm")}
+          >
+            <CodeXml size={23} />
+            <span className="template-source-switch__content">
+              <strong>算法源码</strong>
+              <small>按算法分类查看和编辑源码模板</small>
+            </span>
+            <span className="template-source-switch__count">{library?.summary.total || 0}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={templateSource === "vscode"}
+            className={templateSource === "vscode" ? "is-active" : ""}
+            onClick={() => handleTemplateSourceChange("vscode")}
+          >
+            <Braces size={23} />
+            <span className="template-source-switch__content">
+              <strong>VS Code 模板</strong>
+              <small>关联片段目录，输入触发词即可插入</small>
+            </span>
+            <span className="template-source-switch__count">{vsCodeLibrary?.total || 0}</span>
+          </button>
+        </div>
         <div className="template-browser__resultbar">
           <span>
-            <strong>{showCategoryLibraries ? categoryLibraries.length : visibleItems.length}</strong>
-            {showCategoryLibraries ? " 个算法模板库" : " 个匹配模板"}
+            <strong>
+              {templateSource === "algorithm"
+                ? showCategoryLibraries ? categoryLibraries.length : visibleItems.length
+                : visibleVsCodeSnippets.length}
+            </strong>
+            {templateSource === "algorithm"
+              ? showCategoryLibraries ? " 个算法分类" : " 个匹配模板"
+              : " 个匹配模板"}
           </span>
-          <span>{library?.scannedAt ? `最近扫描 ${new Date(library.scannedAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}` : "尚未扫描"}</span>
+          <span>
+            {templateSource === "algorithm"
+              ? library?.scannedAt
+                ? `最近扫描 ${new Date(library.scannedAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}`
+                : "尚未扫描"
+              : vsCodeLibrary?.exists
+                ? <><strong>{vsCodeLibrary.fileCount}</strong> 个模板文件</>
+                : "尚未连接 VS Code 目录"}
+          </span>
         </div>
 
-        {loading ? (
+        {templateSource === "algorithm" ? (loading ? (
           <TemplateSkeleton />
         ) : !library?.exists ? (
           <div className="template-empty">
@@ -392,43 +849,38 @@ export default function TemplateLibrary({ onToast, templatePlanItems = [], templ
             </button>
           </div>
         ) : showCategoryLibraries && categoryLibraries.length ? (
-          <div className="template-category-grid" aria-label="算法模板库">
-            {categoryLibraries.map((category) => (
-              <button
-                type="button"
-                className={`template-category-card template-category-card--${category.tone} ${category.items.length ? "" : "is-empty"}`}
-                key={category.id}
-                onClick={() => setCategoryId(category.id)}
-                data-template-category
-              >
-                <span className="template-category-card__icon"><FolderKanban size={21} /></span>
-                <span className="template-category-card__body">
-                  <strong>{category.label}</strong>
-                  <small>{CATEGORY_DESCRIPTIONS[category.id] || "本地算法源码模板"}</small>
-                  <span data-i18n-preserve>
-                    {category.items.length
-                      ? category.items.slice(0, 3).map((item) => item.title).join(" · ")
-                      : "暂无模板，等待收录"}
-                  </span>
-                </span>
-                <span className="template-category-card__count">
-                  <strong>{category.items.length}</strong>
-                  <small>个模板</small>
-                  <small>{category.items.filter((item) => (templateCompletions[item.planKey] || 0) > 0).length} 已复习</small>
-                </span>
-                <ChevronRight size={18} className="template-category-card__arrow" />
-              </button>
-            ))}
+          <div className="template-category-grid" aria-label="算法分类">
+            {categoryLibraries.map(renderTemplateCategoryCard)}
+            <button
+              type="button"
+              className="template-category-card template-category-card--sky template-category-card--create"
+              onClick={() => setCreateTemplateCategoryOpen(true)}
+              data-template-category-create
+            >
+              <span className="template-category-card__icon"><Plus size={21} /></span>
+              <span className="template-category-card__body">
+                <strong>新建自定义模板库</strong>
+                <small>按你的习惯整理算法源码</small>
+                <span>创建后可在模板卡片中选择此分类</span>
+              </span>
+              <ChevronRight size={18} className="template-category-card__arrow" />
+            </button>
           </div>
         ) : activeCategory || visibleItems.length ? (
           <div className="template-level-two">
             <div className="template-level-two__header">
               <button type="button" onClick={() => setCategoryId("all")}>
-                <ArrowLeft size={15} /> 返回算法库
+                <ArrowLeft size={15} /> 返回分类列表
               </button>
               <div>
                 <strong>{activeCategory?.label || (deferredSearch ? `搜索“${search.trim()}”` : "模板题目")}</strong>
-                <span>{activeCategory ? CATEGORY_DESCRIPTIONS[activeCategory.id] : "跨算法库搜索结果"}</span>
+                <span>{activeCategory
+                  ? activeCategory.custom
+                    ? activeCategory.description
+                      ? <span data-i18n-preserve>{activeCategory.description}</span>
+                      : CUSTOM_CATEGORY_DESCRIPTION_FALLBACK
+                    : CATEGORY_DESCRIPTIONS[activeCategory.id]
+                  : "跨算法分类搜索结果"}</span>
               </div>
               <span>{visibleItems.length} 个模板</span>
             </div>
@@ -480,20 +932,20 @@ export default function TemplateLibrary({ onToast, templatePlanItems = [], templ
                     <span>{formatTemplateSize(item.size)}</span>
                   </div>
                   <div className="template-card__actions">
-                    <label>
-                      <span>归类</span>
-                      <select
-                        value={item.categoryId}
-                        disabled={changingId === item.id}
-                        onChange={(event) => handleCategoryChange(item, event.target.value)}
-                        aria-label={`修改 ${item.title} 的分类`}
-                      >
-                        {(library?.categories || []).map((option) => (
-                          <option key={option.id} value={option.id}>{option.label}</option>
-                        ))}
-                      </select>
-                    </label>
+                    <TemplateCategorySelect
+                      categories={library?.categories || []}
+                      value={item.categoryId}
+                      disabled={changingId === item.id}
+                      ariaLabel={`修改 ${item.title} 的分类`}
+                      onChange={(nextCategoryId) => handleCategoryChange(item, nextCategoryId)}
+                    />
                     <PlanQueueButton planKey={item.filePath} label={item.title} plannedKeys={plannedTemplatePaths} onAddToPlan={onAddToPlan} completed={reviewStatus === "done"} />
+                    <button
+                      type="button"
+                      onClick={() => openTemplateManager("algorithm", { relativePath: item.relativePath })}
+                    >
+                      <Pencil size={16} /> 编辑代码
+                    </button>
                     <button type="button" onClick={() => handleOpen(item)}>
                       <CodeXml size={16} /> 打开
                     </button>
@@ -509,8 +961,8 @@ export default function TemplateLibrary({ onToast, templatePlanItems = [], templ
             ) : (
               <div className="template-empty template-empty--compact">
                 <FolderKanban size={30} />
-                <h3>这个算法库还没有模板</h3>
-                <p>把对应源码放进模板目录并点击“刷新模板”，它会自动出现在这里。</p>
+                <h3>这个分类还没有模板</h3>
+                <p>新建模板会保存到当前模板目录，或把源码放入目录后刷新。</p>
               </div>
             )}
           </div>
@@ -520,10 +972,220 @@ export default function TemplateLibrary({ onToast, templatePlanItems = [], templ
             <h3>没有匹配的模板</h3>
             <p>换一个关键词、语言或算法分类试试。</p>
           </div>
+        )) : (
+          <div className="template-vscode-results" role="tabpanel" aria-label="VS Code 模板">
+            {vsCodeLoading ? (
+              <TemplateSkeleton />
+            ) : !vsCodeLibrary?.exists ? (
+              <div className="template-empty">
+                <CircleAlert size={34} />
+                <h3>默认 VS Code 模板目录尚未创建</h3>
+                <p>新建模板时会自动创建默认目录。你也可以连接已有的 VS Code 模板目录。</p>
+                <button type="button" className="primary-button" onClick={handleChooseVsCodeFolder}>
+                  <FolderOpen size={16} /> 选择 VS Code 目录
+                </button>
+              </div>
+            ) : (
+              <>
+                {vsCodeLibrary.truncated ? (
+                  <p className="template-vscode-notice">
+                    目录较大，最多读取 500 个文件和总计 32 MB 的内容。
+                  </p>
+                ) : null}
+                {vsCodeLibrary.errors.length ? (
+                  <details className="template-vscode-errors">
+                    <summary>部分模板文件未能读取 · {vsCodeLibrary.errors.length}</summary>
+                    <ul>{vsCodeLibrary.errors.map((error) => <li key={error} data-i18n-preserve>{error}</li>)}</ul>
+                  </details>
+                ) : null}
+                {vsCodeLibrary.total ? visibleVsCodeSnippets.length ? (
+                  <div className="template-grid">
+                    {visibleVsCodeSnippets.map((snippet) => (
+                      <article className="template-card template-card--sky vscode-template-card" key={snippet.id}>
+                        <div className="template-card__topline">
+                          <span className="template-card__category">VS Code 模板</span>
+                          <span className="template-card__language">
+                            {snippet.languages.length ? snippet.languages.join(", ") : "全局"}
+                          </span>
+                        </div>
+                        <h3 className="vscode-template-card__title" data-i18n-preserve>{snippet.name}</h3>
+                        <p className="template-card__path" title={snippet.fileName} data-i18n-preserve>{snippet.fileName}</p>
+                        <div className="vscode-template-card__fields">
+                          <div className="vscode-template-card__field">
+                            <span>触发词</span>
+                            <div>
+                              {snippet.prefixes.length ? snippet.prefixes.map((prefix) => (
+                                <code key={prefix} data-i18n-preserve>{prefix}</code>
+                              )) : <em className="vscode-template-card__empty-prefix">无触发词</em>}
+                            </div>
+                          </div>
+                          {snippet.scopes.length ? (
+                            <div className="vscode-template-card__field">
+                              <span>语言范围</span>
+                              <div>{snippet.scopes.map((scope) => <code key={scope} data-i18n-preserve>{scope}</code>)}</div>
+                            </div>
+                          ) : null}
+                          {snippet.isFileTemplate ? <span className="template-card__review is-done">文件模板</span> : null}
+                        </div>
+                        {snippet.description ? (
+                          <p className="vscode-template-card__description">
+                            <strong>说明</strong> <span data-i18n-preserve>{snippet.description}</span>
+                          </p>
+                        ) : null}
+                        <TemplateCodePreview body={snippet.body} languageIds={snippet.languageIds} />
+                        <div className="vscode-template-card__actions">
+                          <button
+                            type="button"
+                            className="ghost-button"
+                            onClick={() => openTemplateManager("vscode", { fileName: snippet.fileName, name: snippet.name })}
+                          >
+                            <Pencil size={15} /> 编辑模板
+                          </button>
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="template-empty template-empty--compact">
+                    <Search size={30} />
+                    <h3>没有匹配的模板</h3>
+                    <p>换一个关键词或语言试试。</p>
+                  </div>
+                ) : (
+                  <div className="template-empty template-empty--compact">
+                    <CodeXml size={30} />
+                    <h3>这个目录里还没有 VS Code 模板</h3>
+                    <p>新建的模板会写入 cf-compass.code-snippets，并可在 VS Code 中通过触发词使用。</p>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
         )}
       </section>
+      {templateManagerOpen ? (
+        <Suspense fallback={null}>
+          <TemplateManagerDialog
+            library={library}
+            vsCodeLibrary={vsCodeLibrary}
+            initialSource={templateManagerSelection?.source || templateSource}
+            initialLocator={templateManagerSelection?.locator || null}
+            onClose={() => setTemplateManagerOpen(false)}
+            onUpdated={handleTemplateManagerUpdated}
+            onToast={onToast}
+            onUnsavedChangesChange={reportManagerUnsavedChanges}
+          />
+        </Suspense>
+      ) : null}
+      {createVsCodeTemplateOpen ? (
+        <CreateVsCodeTemplateDialog
+          root={vsCodeLibrary?.root || ""}
+          onClose={() => setCreateVsCodeTemplateOpen(false)}
+          onSaved={handleVsCodeTemplateSaved}
+          onToast={onToast}
+        />
+      ) : null}
+      {createAlgorithmTemplateOpen ? (
+        <CreateAlgorithmTemplateDialog
+          root={library?.root || ""}
+          onClose={() => setCreateAlgorithmTemplateOpen(false)}
+          onSaved={handleAlgorithmTemplateSaved}
+          onToast={onToast}
+        />
+      ) : null}
+      {createTemplateCategoryOpen || editingTemplateCategory ? (
+        <CreateTemplateCategoryDialog
+          key={editingTemplateCategory ? `edit-${editingTemplateCategory.id}` : "create"}
+          category={editingTemplateCategory}
+          onClose={() => {
+            setCreateTemplateCategoryOpen(false);
+            setEditingTemplateCategory(null);
+          }}
+          onSaved={handleTemplateCategorySaved}
+          onToast={onToast}
+        />
+      ) : null}
+      {templateCategoryToDelete ? (
+        <div
+          className="template-summary-backdrop"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !deletingTemplateCategoryId) {
+              setTemplateCategoryToDelete(null);
+            }
+          }}
+        >
+          <section
+            className="template-summary-dialog"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="template-category-delete-title"
+            aria-describedby="template-category-delete-description"
+            onMouseDown={(event) => event.stopPropagation()}
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && !deletingTemplateCategoryId) {
+                setTemplateCategoryToDelete(null);
+              }
+            }}
+            style={{ width: "min(560px, 100%)", gridTemplateRows: "auto auto auto" }}
+          >
+            <header className="template-summary-dialog__header">
+              <span className="template-summary-dialog__icon"><CircleAlert size={23} /></span>
+              <div>
+                <span>模板库分类</span>
+                <h2 id="template-category-delete-title">删除自定义模板库</h2>
+                <p>{templateCategoryToDelete.label}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTemplateCategoryToDelete(null)}
+                disabled={Boolean(deletingTemplateCategoryId)}
+                aria-label="关闭删除确认"
+              >
+                <X size={20} />
+              </button>
+            </header>
+            <div
+              className="template-category-dialog__note"
+              id="template-category-delete-description"
+              style={{ marginTop: 18, marginBottom: 18 }}
+            >
+              删除“{templateCategoryToDelete.label}”后，该分组中的源码会重新归入“待整理”。源码文件会保留在原位置，不会被删除或移动。
+            </div>
+            <footer className="template-summary-dialog__footer">
+              <span>此操作会移除分类设置</span>
+              <div>
+                <button
+                  type="button"
+                  className="ghost-button"
+                  onClick={() => setTemplateCategoryToDelete(null)}
+                  disabled={Boolean(deletingTemplateCategoryId)}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="template-manager__delete-button"
+                  onClick={handleTemplateCategoryDelete}
+                  disabled={Boolean(deletingTemplateCategoryId)}
+                  autoFocus
+                >
+                  <Trash2 size={15} />
+                  {deletingTemplateCategoryId === templateCategoryToDelete.id ? "正在删除" : "确认删除"}
+                </button>
+              </div>
+            </footer>
+          </section>
+        </div>
+      ) : null}
       {selectedSummaryItem ? (
-        <div className="template-summary-backdrop" role="presentation" onMouseDown={closeSummaryDialog}>
+        <div
+          className="template-summary-backdrop"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) closeSummaryDialog();
+          }}
+        >
           <section
             className="template-summary-dialog"
             role="dialog"
@@ -539,7 +1201,12 @@ export default function TemplateLibrary({ onToast, templatePlanItems = [], templ
                 <h2 id="template-summary-title" data-i18n-preserve>{selectedSummaryItem.title}</h2>
                 <p data-i18n-preserve>{selectedSummaryItem.relativePath}</p>
               </div>
-              <button type="button" onClick={closeSummaryDialog} aria-label="关闭题目大意">
+              <button
+                type="button"
+                onClick={() => closeSummaryDialog()}
+                disabled={savingSummaryId === selectedSummaryItem.id}
+                aria-label="关闭题目大意"
+              >
                 <X size={20} />
               </button>
             </header>
@@ -555,12 +1222,13 @@ export default function TemplateLibrary({ onToast, templatePlanItems = [], templ
                 <div className="template-summary-editor">
                   {summaryOptimized ? (
                     <div className="template-summary-editor__notice">
-                      <Sparkles size={15} />格式已自动整理，确认无误后再保存
+                      <Sparkles size={15} />已转换为统一章节与数学格式，请确认后保存
                     </div>
                   ) : null}
                   <textarea
                     value={summaryDraft}
-                    maxLength={1200}
+                    maxLength={TEMPLATE_SUMMARY_MAX_LENGTH}
+                    disabled={savingSummaryId === selectedSummaryItem.id}
                     autoFocus
                     placeholder="清楚记录题目要求、输入输出、关键约束，以及这份模板适合解决什么问题……"
                     onChange={(event) => {
@@ -582,14 +1250,27 @@ export default function TemplateLibrary({ onToast, templatePlanItems = [], templ
             </div>
 
             <footer className="template-summary-dialog__footer">
-              <span>{summaryEditing ? `${summaryDraft.length}/1200 · Ctrl + Enter 保存` : "大字号阅读模式"}</span>
+              <span>{summaryEditing ? `${summaryDraft.length}/${TEMPLATE_SUMMARY_MAX_LENGTH} · Ctrl + Enter 保存` : "统一题意阅读模式"}</span>
               <div>
                 {summaryEditing ? (
                   <>
-                    <button type="button" className="ghost-button template-summary-optimize" onClick={handleSummaryOptimize}>
+                    <button type="button" className="ghost-button template-summary-optimize" onClick={handleSummaryOptimize} disabled={savingSummaryId === selectedSummaryItem.id}>
                       <Sparkles size={15} /> 自动整理
                     </button>
-                    <button type="button" className="ghost-button" onClick={cancelSummaryEdit}>
+                    {summaryOptimized && summaryOriginalDraft !== summaryDraft ? (
+                      <button
+                        type="button"
+                        className="ghost-button"
+                        onClick={() => {
+                          setSummaryDraft(summaryOriginalDraft);
+                          setSummaryOptimized(false);
+                        }}
+                        disabled={savingSummaryId === selectedSummaryItem.id}
+                      >
+                        恢复原文
+                      </button>
+                    ) : null}
+                    <button type="button" className="ghost-button" onClick={cancelSummaryEdit} disabled={savingSummaryId === selectedSummaryItem.id}>
                       <X size={15} /> 取消
                     </button>
                     <button

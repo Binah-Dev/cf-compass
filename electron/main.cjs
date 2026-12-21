@@ -20,6 +20,7 @@ function getCombinedRatingService() {
 const { loadVirtualSubmissions } = require("./services/virtual-score.cjs");
 const { publicStandingsEndpoint, recoverStandingsFailure } = require("./services/codeforces-standings.cjs");
 const { writeAtomicJson, flushAtomicJsonWrites } = require("./services/atomic-json.cjs");
+const { listBackupFiles, pruneAutomaticBackups } = require("./services/backup-retention.cjs");
 const { replayKey, findReplayEntry, summarizeProblem, enrichSession, mergeSessions } = require("./services/contest-session.cjs");
 const {
   app,
@@ -38,6 +39,7 @@ const {
 } = require("electron");
 const fs = require("node:fs/promises");
 const path = require("node:path");
+const { randomUUID } = require("node:crypto");
 const { pathToFileURL } = require("node:url");
 const { createWallpaperService } = require("./services/wallpaper-service.cjs");
 const {
@@ -49,9 +51,34 @@ const { createStudyTimerService } = require("./services/study-timer-service.cjs"
 const { createStudyTimerAudioService } = require("./services/study-timer-audio-service.cjs");
 const { createCustomTrainingService } = require("./services/custom-training-service.cjs");
 const { createAppUpdateService, detectUpdateEligibility } = require("./services/app-update-service.cjs");
+const {
+  deleteCustomTemplateCategoryConfig,
+  normalizeCustomTemplateCategories,
+  normalizeCustomTemplateCategoryInput,
+  normalizeTemplateCategoryOverrides,
+  updateCustomTemplateCategoryConfig,
+} = require("./services/template-category-config.cjs");
+const {
+  createSnippetInDirectory,
+  deleteSnippetInDirectory,
+  readSnippetInDirectory,
+  scanSnippetDirectory,
+  updateSnippetInDirectory,
+} = require("./services/vscode-snippet-service.cjs");
+const {
+  algorithmFileStamp,
+  createAlgorithmTemplate,
+  deleteAlgorithmTemplate,
+  recoverStagedTemplateDeletes,
+  readAlgorithmTemplate,
+  resolveAlgorithmTemplatePath,
+  updateAlgorithmTemplate,
+} = require("./services/template-file-service.cjs");
+const { escapeSnippetBody, expandSnippetBody } = require("./services/snippet-conversion.cjs");
 let appUpdateService;
 let trainingInstallQueue = Promise.resolve();
 let studyMutationQueue = Promise.resolve();
+let templateMutationQueue = Promise.resolve();
 function withStudyMutationLock(action) {
   const task = studyMutationQueue.then(action);
   studyMutationQueue = task.catch(() => undefined);
@@ -60,6 +87,12 @@ function withStudyMutationLock(action) {
 function withTrainingInstallLock(action) {
   const task = trainingInstallQueue.then(action);
   trainingInstallQueue = task.catch(() => undefined);
+  return task;
+}
+function withTemplateMutation(action) {
+  if (studyTimerQuitting) throw new Error("应用正在关闭，无法开始新的模板操作");
+  const task = templateMutationQueue.then(action);
+  templateMutationQueue = task.catch(() => undefined);
   return task;
 }
 let customTrainingService;
@@ -112,6 +145,7 @@ const CONTEST_AUTO_RETRY_LIMIT = 2;
 const CONTEST_CENTER_VERSION = 1;
 const CONTEST_CENTER_CACHE_MS = 30 * 60 * 1000;
 const CONTEST_DETAIL_CACHE_MS = 14 * 24 * 60 * 60 * 1000;
+const TEMPLATE_SUMMARY_MAX_LENGTH = 20000;
 const DEFAULT_SETTINGS = {
   language: "zh-CN",
   themeVersion: 7,
@@ -203,6 +237,18 @@ const contestCalculationTasks = new Map();
 let contestAutoCalculationPromise = null;
 let automaticBackupTimer = null;
 let templateLibraryCache = null;
+let templateLibraryScanVersion = 0;
+const hasSingleInstanceLock = app.requestSingleInstanceLock();
+if (!hasSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  });
+}
 let studyPlanService = null;
 
 const TEMPLATE_SOURCE_EXTENSIONS = new Set([
@@ -241,7 +287,6 @@ const TEMPLATE_CATEGORIES = [
   { id: "constructive", label: "构造算法", tone: "amber" },
   { id: "randomized", label: "随机化算法", tone: "pink" },
   { id: "offline", label: "离线算法", tone: "orange" },
-  { id: "misc", label: "专题与其他", tone: "slate" },
   { id: "unclassified", label: "待整理", tone: "muted" },
 ];
 const TEMPLATE_CATEGORY_IDS = new Set(TEMPLATE_CATEGORIES.map((item) => item.id));
@@ -460,6 +505,44 @@ function defaultTemplateRoot() {
   return path.join(app.getPath("desktop"), "OJ", "Template Library");
 }
 
+function defaultVsCodeSnippetRoot() {
+  return path.join(app.getPath("appData"), "Code", "User", "snippets");
+}
+
+async function getVsCodeSnippetRoot() {
+  const saved = await readJson("vscode-snippet-library.json", {});
+  return typeof saved?.root === "string" && path.isAbsolute(saved.root)
+    ? path.resolve(saved.root)
+    : defaultVsCodeSnippetRoot();
+}
+
+async function getVsCodeSnippetLibrary() {
+  const root = await getVsCodeSnippetRoot();
+  try {
+    return await scanSnippetDirectory(root);
+  } catch (error) {
+    if (error?.code === "ENOENT") {
+      return { root, exists: false, snippets: [], fileCount: 0, total: 0, errors: [], truncated: false };
+    }
+    throw error;
+  }
+}
+
+async function chooseVsCodeSnippetRoot() {
+  const root = await getVsCodeSnippetRoot();
+  const english = (await readUiLanguage()) === "en-US";
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: english ? "Choose VS Code Template Folder" : "选择 VS Code 模板目录",
+    defaultPath: root,
+    properties: ["openDirectory"],
+  });
+  if (result.canceled || !result.filePaths[0]) return { canceled: true };
+
+  const library = await scanSnippetDirectory(result.filePaths[0]);
+  await writeJson("vscode-snippet-library.json", { root: library.root });
+  return { canceled: false, library };
+}
+
 async function readTemplateConfig() {
   let saved = await readJsonPath(templateConfigPath(), null);
   if (!saved || typeof saved !== "object") {
@@ -474,12 +557,14 @@ async function readTemplateConfig() {
   const profile = profiles[templateRootKey(root)];
   return {
     root,
-    overrides:
+    customCategories: normalizeCustomTemplateCategories(
+      profile ? profile.customCategories : saved?.customCategories,
+    ),
+    overrides: normalizeTemplateCategoryOverrides(
       profile?.overrides && typeof profile.overrides === "object"
-        ? { ...profile.overrides }
-        : saved?.overrides && typeof saved.overrides === "object"
-          ? { ...saved.overrides }
-        : {},
+        ? profile.overrides
+        : saved?.overrides,
+    ),
     summaries:
       profile?.summaries && typeof profile.summaries === "object"
         ? { ...profile.summaries }
@@ -492,9 +577,14 @@ async function readTemplateConfig() {
 
 async function saveTemplateConfig(config) {
   const root = path.resolve(config.root);
+  const customCategories = normalizeCustomTemplateCategories(config.customCategories);
+  const categoryIds = new Set([
+    ...TEMPLATE_CATEGORY_IDS,
+    ...customCategories.map((category) => category.id),
+  ]);
   const overrides = Object.fromEntries(
-    Object.entries(config.overrides || {})
-      .filter(([, category]) => TEMPLATE_CATEGORY_IDS.has(category))
+    Object.entries(normalizeTemplateCategoryOverrides(config.overrides))
+      .filter(([, category]) => categoryIds.has(category))
       .slice(0, 5000),
   );
   const summaries = Object.fromEntries(
@@ -502,17 +592,18 @@ async function saveTemplateConfig(config) {
       .filter(([, summary]) => typeof summary === "string" && summary.trim())
       .map(([relativePath, summary]) => [
         normalizeRelativePath(relativePath),
-        summary.replace(/\r\n/g, "\n").trim().slice(0, 1200),
+        summary.replace(/\r\n/g, "\n").trim().slice(0, TEMPLATE_SUMMARY_MAX_LENGTH),
       ])
       .slice(0, 5000),
   );
   const profiles = { ...(config.profiles || {}) };
-  profiles[templateRootKey(root)] = { root, overrides, summaries };
+  profiles[templateRootKey(root)] = { root, overrides, summaries, customCategories };
   const safe = {
     root,
     overrides,
     summaries,
-    profiles: Object.fromEntries(Object.entries(profiles).slice(-20)),
+    customCategories,
+    profiles,
     updatedAt: new Date().toISOString(),
   };
   const target = templateConfigPath();
@@ -523,6 +614,7 @@ async function saveTemplateConfig(config) {
     await fs.unlink(temporary).catch(() => undefined);
   });
   await fs.copyFile(target, templateConfigBackupPath());
+  scheduleAutomaticBackup("template-settings-update");
   return safe;
 }
 
@@ -547,8 +639,12 @@ async function readFilePrefix(filePath, size, maximum = 192 * 1024) {
   }
 }
 
-function classifyTemplate(filename, content, manualCategory) {
-  if (TEMPLATE_CATEGORY_IDS.has(manualCategory)) {
+function classifyTemplate(filename, content, manualCategory, customCategories = []) {
+  const validCategoryIds = new Set([
+    ...TEMPLATE_CATEGORY_IDS,
+    ...customCategories.map((category) => category.id),
+  ]);
+  if (validCategoryIds.has(manualCategory)) {
     return {
       categoryId: manualCategory,
       source: "manual",
@@ -623,11 +719,12 @@ function templateLanguage(extension) {
 
 async function collectTemplateFiles(root, limit = 2000) {
   const results = [];
+  let truncated = false;
   async function walk(directory) {
-    if (results.length >= limit) return;
+    if (truncated) return;
     const entries = await fs.readdir(directory, { withFileTypes: true });
     for (const entry of entries) {
-      if (results.length >= limit) return;
+      if (truncated) return;
       if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
       const target = path.join(directory, entry.name);
       if (entry.isDirectory()) {
@@ -636,34 +733,41 @@ async function collectTemplateFiles(root, limit = 2000) {
       }
       const extension = path.extname(entry.name).toLowerCase();
       if (entry.isFile() && TEMPLATE_SOURCE_EXTENSIONS.has(extension)) {
+        if (results.length >= limit) {
+          truncated = true;
+          return;
+        }
         results.push(target);
       }
     }
   }
   await walk(root);
-  return results;
+  return { filePaths: results, truncated };
 }
 
-async function scanTemplateLibrary(force = false) {
-  const config = await readTemplateConfig();
-  if (!force && templateLibraryCache?.root === config.root) return templateLibraryCache;
+function emptyTemplateLibrary(config) {
+  return {
+    root: config.root,
+    exists: false,
+    scannedAt: new Date().toISOString(),
+    categories: [...TEMPLATE_CATEGORIES, ...config.customCategories],
+    items: [],
+    truncated: false,
+    summary: { total: 0, classified: 0, manual: 0, summarized: 0, languages: 0 },
+  };
+}
 
+async function scanTemplateLibraryConfig(config) {
   let rootStats;
   try {
     rootStats = await fs.stat(config.root);
-  } catch {
-    return {
-      root: config.root,
-      exists: false,
-      scannedAt: new Date().toISOString(),
-      categories: TEMPLATE_CATEGORIES,
-      items: [],
-      summary: { total: 0, classified: 0, manual: 0, summarized: 0, languages: 0 },
-    };
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+    return emptyTemplateLibrary(config);
   }
   if (!rootStats.isDirectory()) throw new Error("模板库路径不是文件夹");
 
-  const filePaths = await collectTemplateFiles(config.root);
+  const { filePaths, truncated } = await collectTemplateFiles(config.root);
   const items = await Promise.all(
     filePaths.map(async (filePath) => {
       const stats = await fs.stat(filePath);
@@ -675,6 +779,7 @@ async function scanTemplateLibrary(force = false) {
         path.basename(filename, extension),
         content,
         config.overrides[relativePath],
+        config.customCategories,
       );
       return {
         id: Buffer.from(relativePath).toString("base64url"),
@@ -687,7 +792,8 @@ async function scanTemplateLibrary(force = false) {
         language: templateLanguage(extension),
         size: stats.size,
         modifiedAt: stats.mtime.toISOString(),
-        summary: String(config.summaries[relativePath] || "").slice(0, 1200),
+        fileStamp: algorithmFileStamp(stats),
+        summary: String(config.summaries[relativePath] || "").slice(0, TEMPLATE_SUMMARY_MAX_LENGTH),
         ...classification,
       };
     }),
@@ -697,8 +803,9 @@ async function scanTemplateLibrary(force = false) {
     root: config.root,
     exists: true,
     scannedAt: new Date().toISOString(),
-    categories: TEMPLATE_CATEGORIES,
+    categories: [...TEMPLATE_CATEGORIES, ...config.customCategories],
     items,
+    truncated,
     summary: {
       total: items.length,
       classified: items.filter((item) => item.categoryId !== "unclassified").length,
@@ -707,7 +814,22 @@ async function scanTemplateLibrary(force = false) {
       languages: new Set(items.map((item) => item.language)).size,
     },
   };
-  templateLibraryCache = library;
+  return library;
+}
+
+async function scanTemplateLibrary(force = false) {
+  const config = await readTemplateConfig();
+  if (!force && templateLibraryCache?.root === config.root) return templateLibraryCache;
+
+  const scanVersion = ++templateLibraryScanVersion;
+  const library = await scanTemplateLibraryConfig(config);
+  const currentConfig = await readTemplateConfig();
+  if (
+    scanVersion === templateLibraryScanVersion &&
+    templateRootKey(currentConfig.root) === templateRootKey(config.root)
+  ) {
+    templateLibraryCache = library;
+  }
   return library;
 }
 
@@ -725,46 +847,125 @@ async function chooseTemplateRoot() {
   const sameRoot = templateRootKey(nextRoot) === templateRootKey(config.root);
   const profiles = { ...config.profiles };
   delete profiles[templateRootKey(config.root)];
-  profiles[templateRootKey(config.root)] = { root: config.root, overrides: config.overrides, summaries: config.summaries };
-  await saveTemplateConfig({
+  profiles[templateRootKey(config.root)] = {
+    root: config.root,
+    overrides: config.overrides,
+    summaries: config.summaries,
+    customCategories: config.customCategories,
+  };
+  const nextConfig = {
     root: nextRoot,
     overrides: sameRoot ? config.overrides : savedProfile?.overrides || {},
     summaries: sameRoot ? config.summaries : savedProfile?.summaries || {},
+    customCategories: sameRoot ? config.customCategories : savedProfile?.customCategories || [],
     profiles,
-  });
-  templateLibraryCache = null;
-  return { canceled: false, library: await scanTemplateLibrary(true) };
+  };
+  const library = await scanTemplateLibraryConfig(nextConfig);
+  await saveTemplateConfig(nextConfig);
+  templateLibraryScanVersion += 1;
+  templateLibraryCache = library;
+  return { canceled: false, library };
 }
 
-async function setTemplateCategory(relativePathValue, categoryId) {
-  if (!TEMPLATE_CATEGORY_IDS.has(categoryId)) throw new Error("无效的模板分类");
+async function commitTemplateConfigWithScan(config) {
+  const library = await scanTemplateLibraryConfig(config);
+  await saveTemplateConfig(config);
+  templateLibraryScanVersion += 1;
+  templateLibraryCache = library;
+  return library;
+}
+
+async function setTemplateCategory(relativePathValue, categoryId, expectedRoot) {
   const config = await readTemplateConfig();
+  assertTemplateRoot(expectedRoot, config.root, "算法源码目录");
+  const validCategoryIds = new Set([
+    ...TEMPLATE_CATEGORY_IDS,
+    ...config.customCategories.map((category) => category.id),
+  ]);
+  if (!validCategoryIds.has(categoryId)) throw new Error("无效的模板分类");
   const relativePath = normalizeRelativePath(relativePathValue);
   const target = path.resolve(config.root, relativePath);
   if (!isPathWithin(config.root, target)) throw new Error("模板路径不安全");
   config.overrides[relativePath] = categoryId;
-  await saveTemplateConfig(config);
-  templateLibraryCache = null;
-  return scanTemplateLibrary(true);
+  return commitTemplateConfigWithScan(config);
 }
 
-async function setTemplateSummary(relativePathValue, summaryValue) {
+async function createCustomTemplateCategory(input) {
+  const { label, description } = normalizeCustomTemplateCategoryInput(input);
   const config = await readTemplateConfig();
+  const existingNames = [
+    ...TEMPLATE_CATEGORIES.map((category) => category.label),
+    ...config.customCategories.map((category) => category.label),
+  ];
+  if (existingNames.some((name) => name.toLocaleLowerCase("zh-CN") === label.toLocaleLowerCase("zh-CN"))) {
+    throw new Error("已存在同名的自定义模板库");
+  }
+  if (config.customCategories.length >= 50) throw new Error("自定义模板库最多创建 50 个");
+  const category = {
+    id: `custom-${randomUUID()}`,
+    label,
+    description,
+    tone: "sky",
+    custom: true,
+  };
+  config.customCategories.push(category);
+  return commitTemplateConfigWithScan(config);
+}
+
+async function updateCustomTemplateCategory(categoryId, input) {
+  const config = await readTemplateConfig();
+  const customCategories = updateCustomTemplateCategoryConfig(
+    config.customCategories,
+    categoryId,
+    input,
+  );
+  const updatedCategory = customCategories.find((category) => category.id === categoryId);
+  const existingNames = [
+    ...TEMPLATE_CATEGORIES.map((category) => category.label),
+    ...customCategories
+      .filter((category) => category.id !== categoryId)
+      .map((category) => category.label),
+  ];
+  if (existingNames.some((name) => name.toLocaleLowerCase("zh-CN") === updatedCategory.label.toLocaleLowerCase("zh-CN"))) {
+    throw new Error("已存在同名的模板库");
+  }
+
+  config.customCategories = customCategories;
+  return commitTemplateConfigWithScan(config);
+}
+
+async function deleteCustomTemplateCategory(categoryId) {
+  const config = await readTemplateConfig();
+  const updatedConfig = deleteCustomTemplateCategoryConfig(
+    config.customCategories,
+    config.overrides,
+    categoryId,
+  );
+  config.customCategories = updatedConfig.customCategories;
+  config.overrides = updatedConfig.overrides;
+  return commitTemplateConfigWithScan(config);
+}
+
+async function setTemplateSummary(relativePathValue, summaryValue, expectedRoot) {
+  const config = await readTemplateConfig();
+  assertTemplateRoot(expectedRoot, config.root, "算法源码目录");
   const relativePath = normalizeRelativePath(relativePathValue);
   const target = path.resolve(config.root, relativePath);
   if (!isPathWithin(config.root, target)) throw new Error("模板路径不安全");
   const extension = path.extname(target).toLowerCase();
   if (!TEMPLATE_SOURCE_EXTENSIONS.has(extension)) throw new Error("不支持该模板文件");
-  const stats = await fs.stat(target);
+  const validated = await resolveAlgorithmTemplatePath(config.root, relativePath);
+  const stats = await fs.lstat(validated.realFilePath);
   if (!stats.isFile()) throw new Error("模板文件不存在");
 
   const summary = String(summaryValue || "")
     .replace(/\r\n/g, "\n")
     .trim()
-    .slice(0, 1200);
+    .slice(0, TEMPLATE_SUMMARY_MAX_LENGTH);
   if (summary) config.summaries[relativePath] = summary;
   else delete config.summaries[relativePath];
   await saveTemplateConfig(config);
+  templateLibraryScanVersion += 1;
 
   if (templateLibraryCache?.root === config.root) {
     const items = templateLibraryCache.items.map((item) =>
@@ -787,20 +988,200 @@ async function openTemplateFile(filePathValue) {
   const config = await readTemplateConfig();
   const target = path.resolve(String(filePathValue || ""));
   const roots = [config.root, ...Object.values(config.profiles || {}).map((profile) => profile?.root).filter((root) => typeof root === "string" && path.isAbsolute(root))];
-  if (!roots.some((root) => isPathWithin(root, target))) throw new Error("模板路径不安全");
-  const extension = path.extname(target).toLowerCase();
+  const root = roots.find((candidate) => isPathWithin(candidate, target));
+  if (!root) throw new Error("模板路径不安全");
+  const relativePath = path.relative(root, target);
+  const validated = await resolveAlgorithmTemplatePath(root, relativePath);
+  const extension = path.extname(validated.filePath).toLowerCase();
   if (!TEMPLATE_SOURCE_EXTENSIONS.has(extension)) throw new Error("不支持打开该文件");
-  const stats = await fs.stat(target).catch(() => { throw new Error("模板文件不存在，请刷新模板库或检查文件位置"); });
+  const stats = await fs.lstat(validated.realFilePath).catch(() => { throw new Error("模板文件不存在，请刷新模板库或检查文件位置"); });
   if (!stats.isFile()) throw new Error("模板文件不存在");
-  const normalized = target.replace(/\\/g, "/");
+  const openPath = validated.filePath;
+  const normalized = openPath.replace(/\\/g, "/");
   try {
     await shell.openExternal(`vscode://file/${encodeURI(normalized).replace(/[?#]/g, encodeURIComponent)}`);
     return { opened: true, method: "vscode" };
   } catch {
-    const fallbackError = await shell.openPath(target);
+    const fallbackError = await shell.openPath(openPath);
     if (fallbackError) throw new Error(fallbackError);
     return { opened: true, method: "system" };
   }
+}
+
+function assertTemplateRoot(expectedRoot, actualRoot, label) {
+  if (
+    typeof expectedRoot !== "string" ||
+    !path.isAbsolute(expectedRoot) ||
+    templateRootKey(expectedRoot) !== templateRootKey(actualRoot)
+  ) {
+    throw new Error(`${label}已更改，请刷新模板列表后重试`);
+  }
+}
+
+function algorithmLanguageId(extension) {
+  const languages = {
+    ".c": "c",
+    ".cc": "cpp",
+    ".cpp": "cpp",
+    ".cxx": "cpp",
+    ".h": "c",
+    ".hpp": "cpp",
+    ".java": "java",
+    ".js": "javascript",
+    ".py": "python",
+    ".rs": "rust",
+    ".ts": "typescript",
+    ".go": "go",
+  };
+  return languages[extension] || "";
+}
+
+function managedSnippet(root, template) {
+  const conversion = expandSnippetBody(template.body);
+  return { ...template, source: "vscode", root, plainBody: conversion.body, conversionWarnings: conversion.warnings };
+}
+
+async function readManagedTemplate(input) {
+  if (input?.source === "algorithm") {
+    const config = await readTemplateConfig();
+    assertTemplateRoot(input.root, config.root, "算法源码目录");
+    const template = await readAlgorithmTemplate(config.root, input.relativePath);
+    return {
+      ...template,
+      source: "algorithm",
+      root: config.root,
+      description: String(config.summaries[template.relativePath] || "").slice(0, 1200),
+      languageIds: [algorithmLanguageId(template.extension)].filter(Boolean),
+    };
+  }
+  if (input?.source === "vscode") {
+    const root = await getVsCodeSnippetRoot();
+    assertTemplateRoot(input.root, root, "VS Code 模板目录");
+    return managedSnippet(root, await readSnippetInDirectory(root, input));
+  }
+  throw new Error("模板来源无效");
+}
+
+async function refreshChangedLibrary(source, deferRefresh = false) {
+  if (source === "algorithm") templateLibraryCache = null;
+  if (deferRefresh) return {};
+  // The write has already succeeded. A failed rescan must not invite a second write.
+  try {
+    return source === "algorithm"
+      ? { library: await scanTemplateLibrary(true) }
+      : { vsCodeLibrary: await getVsCodeSnippetLibrary() };
+  } catch {
+    return { refreshWarning: "文件已更新，列表刷新失败，请手动刷新模板。" };
+  }
+}
+
+async function removeAlgorithmTemplateFromPlan(filePath) {
+  const normalize = (value) => process.platform === "win32"
+    ? path.resolve(value).toLowerCase()
+    : path.resolve(value);
+  const queue = await getStudyPlanService().getQueue();
+  const matching = queue.items.filter((item) =>
+    item.type === "template" && normalize(item.filePath) === normalize(filePath),
+  );
+  for (const item of matching) {
+    await getStudyPlanService().remove(item.id);
+  }
+  return matching.length;
+}
+
+async function saveManagedTemplate(input) {
+  let saved;
+  let selected;
+  if (input?.source === "algorithm") {
+    const config = await readTemplateConfig();
+    assertTemplateRoot(input.root, config.root, "算法源码目录");
+    saved = await updateAlgorithmTemplate(config.root, input, input.input);
+    selected = { source: input.source, relativePath: saved.relativePath };
+  } else if (input?.source === "vscode") {
+    const root = await getVsCodeSnippetRoot();
+    assertTemplateRoot(input.root, root, "VS Code 模板目录");
+    const snippet = await updateSnippetInDirectory(root, input, { ...input.input, returnSnippet: true });
+    saved = managedSnippet(root, snippet);
+    selected = { source: input.source, fileName: input.fileName, name: saved.name };
+  } else {
+    throw new Error("模板来源无效");
+  }
+  return { ...(await refreshChangedLibrary(input.source)), selected, saved };
+}
+
+async function deleteManagedTemplate(input) {
+  const warnings = [];
+  if (input?.source === "algorithm") {
+    const config = await readTemplateConfig();
+    assertTemplateRoot(input.root, config.root, "算法源码目录");
+    const removed = await deleteAlgorithmTemplate(config.root, input, {
+      remove: (filePath) => shell.trashItem(filePath),
+    });
+    try {
+      await removeAlgorithmTemplateFromPlan(removed.filePath);
+    } catch {
+      warnings.push("计划中的模板引用未能清理。");
+    }
+    const relativePath = normalizeRelativePath(removed.relativePath);
+    delete config.overrides[relativePath];
+    delete config.summaries[relativePath];
+    try {
+      await saveTemplateConfig(config);
+    } catch {
+      warnings.push("分类和题目大意设置未能清理。");
+    }
+  } else if (input?.source === "vscode") {
+    const root = await getVsCodeSnippetRoot();
+    assertTemplateRoot(input.root, root, "VS Code 模板目录");
+    await deleteSnippetInDirectory(root, input);
+  } else {
+    throw new Error("模板来源无效");
+  }
+  return {
+    ...(await refreshChangedLibrary(input.source, input.deferRefresh)),
+    selected: null,
+    warning: warnings.length ? `模板已删除，但${warnings.join(" ")}` : "",
+  };
+}
+
+async function copyManagedTemplate(input) {
+  const source = input?.source;
+  if (source !== "algorithm" && source !== "vscode") throw new Error("模板来源无效");
+  let selected;
+  if (source === "algorithm") {
+    const config = await readTemplateConfig();
+    assertTemplateRoot(input.root, config.root, "算法源码目录");
+    const sourceTemplate = await readAlgorithmTemplate(config.root, input.relativePath);
+    if (sourceTemplate.revision !== input.revision) {
+      throw new Error("算法源码已发生变化，请重新打开模板后重试");
+    }
+    const targetRoot = await getVsCodeSnippetRoot();
+    assertTemplateRoot(input.targetRoot, targetRoot, "VS Code 模板目录");
+    const filePath = await createSnippetInDirectory(targetRoot, {
+      name: input.input?.name,
+      prefixes: input.input?.prefixes,
+      scope: input.input?.scope,
+      description: input.input?.description,
+      body: escapeSnippetBody(input.input?.body),
+    });
+    selected = { source: "vscode", fileName: path.basename(filePath), name: input.input.name.trim() };
+  } else {
+    const sourceRoot = await getVsCodeSnippetRoot();
+    assertTemplateRoot(input.root, sourceRoot, "VS Code 模板目录");
+    const sourceTemplate = await readSnippetInDirectory(sourceRoot, input);
+    if (sourceTemplate.revision !== input.revision) {
+      throw new Error("VS Code 模板文件已发生变化，请刷新列表后重试");
+    }
+    const config = await readTemplateConfig();
+    assertTemplateRoot(input.targetRoot, config.root, "算法源码目录");
+    const created = await createAlgorithmTemplate(config.root, {
+      filename: input.input?.filename,
+      body: input.input?.body,
+    });
+    selected = { source: "algorithm", relativePath: created.relativePath };
+  }
+
+  return { ...(await refreshChangedLibrary(selected.source, input.deferRefresh)), selected };
 }
 
 function wait(milliseconds) {
@@ -1898,24 +2279,7 @@ async function appendActivity(type, detail, status = "success") {
 }
 
 async function getBackupFiles() {
-  try {
-    const directory = backupDirectory();
-    const names = await fs.readdir(directory);
-    const files = [];
-    for (const name of names.filter((item) => item.endsWith(".json"))) {
-      const target = path.join(directory, name);
-      const stats = await fs.stat(target);
-      files.push({
-        name,
-        path: target,
-        size: stats.size,
-        createdAt: stats.mtime.toISOString(),
-      });
-    }
-    return files.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  } catch {
-    return [];
-  }
+  return listBackupFiles(backupDirectory());
 }
 
 async function collectDataBundle(reason = "manual", snapshot = null) {
@@ -1925,6 +2289,8 @@ async function collectDataBundle(reason = "manual", snapshot = null) {
     : null;
   const snapshotStudy = snapshot?.study ? sanitizeStudyData(snapshot.study) : null;
   const contestReplay = await readJson("contest-replay.json", null);
+  const templateLibrary = await readJsonPath(templateConfigPath(), null);
+  const vscodeSnippetLibrary = await readJson("vscode-snippet-library.json", null);
   return {
     format: "cf-compass-backup",
     version: 1,
@@ -1937,14 +2303,46 @@ async function collectDataBundle(reason = "manual", snapshot = null) {
       contestReplay: validContestReplay(contestReplay) ? contestReplay : null,
       studyPlan: sanitizeStudyPlan(await readJson("study-plan.json", { version: 1, items: [] })),
       customTraining: await getCustomTrainingService().get(),
+      templateLibrary: sanitizeTemplateLibraryBundle(templateLibrary),
+      vscodeSnippetLibrary: sanitizeVsCodeSnippetLibraryBundle(vscodeSnippetLibrary),
     },
   };
 }
 
+function sanitizeTemplateLibraryBundle(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const root = typeof value.root === "string" && path.isAbsolute(value.root) ? path.resolve(value.root) : "";
+  if (!root) return null;
+  const profiles = {};
+  if (value.profiles && typeof value.profiles === "object" && !Array.isArray(value.profiles)) {
+    for (const profile of Object.values(value.profiles)) {
+      if (!profile || typeof profile.root !== "string" || !path.isAbsolute(profile.root)) continue;
+      profiles[templateRootKey(profile.root)] = {
+        root: path.resolve(profile.root),
+        overrides: normalizeTemplateCategoryOverrides(profile.overrides),
+        summaries: profile.summaries && typeof profile.summaries === "object" ? profile.summaries : {},
+        customCategories: normalizeCustomTemplateCategories(profile.customCategories),
+      };
+    }
+  }
+  return {
+    root,
+    overrides: normalizeTemplateCategoryOverrides(value.overrides),
+    summaries: value.summaries && typeof value.summaries === "object" ? value.summaries : {},
+    customCategories: normalizeCustomTemplateCategories(value.customCategories),
+    profiles,
+  };
+}
+
+function sanitizeVsCodeSnippetLibraryBundle(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  return typeof value.root === "string" && path.isAbsolute(value.root)
+    ? { root: path.resolve(value.root) }
+    : null;
+}
+
 async function pruneBackups(retention) {
-  const files = await getBackupFiles();
-  const removable = files.slice(retention);
-  await Promise.all(removable.map((file) => fs.unlink(file.path).catch(() => undefined)));
+  await pruneAutomaticBackups(backupDirectory(), retention);
 }
 
 async function createAutomaticBackup(reason = "automatic", force = false) {
@@ -1957,9 +2355,9 @@ async function createAutomaticBackup(reason = "automatic", force = false) {
   const target = path.join(backupDirectory(), filename);
   if (!force) {
     const exists = await fs.access(target).then(() => true).catch(() => false);
-    if (exists) return target;
+    if (exists && reason !== "template-settings-update") return target;
   }
-  await writeJsonPath(target, await collectDataBundle(reason));
+  await writeAtomicJson(target, await collectDataBundle(reason));
   await pruneBackups(study.settings.backupRetention);
   await appendActivity("自动备份", `已创建 ${filename}`);
   return target;
@@ -2135,6 +2533,8 @@ function validateImportBundle(bundle) {
       : emptyContestReplay(bundle.data.cache.handle),
     studyPlan: sanitizeStudyPlan(bundle.data.studyPlan || bundle.data.agentTodo),
     customTraining: bundle.data.customTraining == null ? null : sanitizeTrainingStore(bundle.data.customTraining),
+    templateLibrary: sanitizeTemplateLibraryBundle(bundle.data.templateLibrary),
+    vscodeSnippetLibrary: sanitizeVsCodeSnippetLibraryBundle(bundle.data.vscodeSnippetLibrary),
   };
 }
 
@@ -2182,6 +2582,17 @@ async function importData() {
       writeJson("contest-replay.json", imported.contestReplay),
       writeJson("study-plan.json", imported.studyPlan),
     ]);
+    if (imported.templateLibrary || imported.vscodeSnippetLibrary) {
+      await withTemplateMutation(async () => {
+        if (imported.templateLibrary) await saveTemplateConfig(imported.templateLibrary);
+        if (imported.vscodeSnippetLibrary) {
+          await writeJson("vscode-snippet-library.json", imported.vscodeSnippetLibrary);
+          scheduleAutomaticBackup("template-settings-update");
+        }
+        templateLibraryScanVersion += 1;
+        templateLibraryCache = null;
+      });
+    }
     // Old backups do not contain this independent store; preserve current sessions.
     if (imported.customTraining) await getCustomTrainingService().replaceStore(imported.customTraining);
     await appendActivity(
@@ -2489,10 +2900,20 @@ function onTrusted(channel, listener) {
   });
 }
 
-app.whenReady().then(async () => {
+if (hasSingleInstanceLock) app.whenReady().then(async () => {
   ({ sanitizeTrainingStore } = await import("../src/lib/training-session-model.mjs"));
   ({ normalizeTrainingProfiles } = await import("./shared/training-profile.mjs"));
   ({ normalizeProblemLists } = await import("./shared/problem-lists.mjs"));
+  const templateConfigForRecovery = await readTemplateConfig();
+  const recoveryRoots = [templateConfigForRecovery.root, ...Object.values(templateConfigForRecovery.profiles)
+    .map((profile) => profile?.root)
+    .filter((root) => typeof root === "string" && path.isAbsolute(root))];
+  for (const key of new Set(recoveryRoots.map((root) => templateRootKey(root)))) {
+    const root = recoveryRoots.find((candidate) => templateRootKey(candidate) === key);
+    await recoverStagedTemplateDeletes(root).catch((error) => {
+      console.warn("Could not recover a staged template delete:", error.message);
+    });
+  }
   protocol.handle("cf-material", async (request) => {
     const requestUrl = new URL(request.url);
     const candidate = safeMaterialRelativePath(
@@ -2740,12 +3161,50 @@ app.whenReady().then(async () => {
   handleTrusted("appearance:clear-wallpaper", () => wallpaperService.clear());
   handleTrusted("templates:get", () => scanTemplateLibrary(false));
   handleTrusted("templates:refresh", () => scanTemplateLibrary(true));
-  handleTrusted("templates:choose-folder", () => chooseTemplateRoot());
-  handleTrusted("templates:set-category", (_event, relativePath, categoryId) =>
-    setTemplateCategory(relativePath, categoryId),
+  handleTrusted("templates:choose-folder", () => withTemplateMutation(() => chooseTemplateRoot()));
+  handleTrusted("templates:vscode-snippets:get", () => getVsCodeSnippetLibrary());
+  handleTrusted("templates:vscode-snippets:choose-folder", () => withTemplateMutation(() => chooseVsCodeSnippetRoot()));
+  handleTrusted("templates:vscode-snippets:create", (_event, input) =>
+    withTemplateMutation(async () => {
+      const root = await getVsCodeSnippetRoot();
+      assertTemplateRoot(input?.root, root, "VS Code 模板目录");
+      const filePath = await createSnippetInDirectory(root, input);
+      const { vsCodeLibrary, refreshWarning } = await refreshChangedLibrary("vscode");
+      return { filePath, library: vsCodeLibrary, refreshWarning };
+    }),
   );
-  handleTrusted("templates:set-summary", (_event, relativePath, summary) =>
-    setTemplateSummary(relativePath, summary),
+  handleTrusted("templates:manager:read", (_event, input) => readManagedTemplate(input));
+  handleTrusted("templates:manager:save", (_event, input) =>
+    withTemplateMutation(() => saveManagedTemplate(input)),
+  );
+  handleTrusted("templates:manager:delete", (_event, input) =>
+    withTemplateMutation(() => deleteManagedTemplate(input)),
+  );
+  handleTrusted("templates:manager:copy", (_event, input) =>
+    withTemplateMutation(() => copyManagedTemplate(input)),
+  );
+  handleTrusted("templates:algorithm:create", (_event, input) =>
+    withTemplateMutation(async () => {
+      const config = await readTemplateConfig();
+      assertTemplateRoot(input?.root, config.root, "算法源码目录");
+      const created = await createAlgorithmTemplate(config.root, input?.template);
+      return { template: created, ...(await refreshChangedLibrary("algorithm")) };
+    }),
+  );
+  handleTrusted("templates:category:create", (_event, input) =>
+    withTemplateMutation(() => createCustomTemplateCategory(input)),
+  );
+  handleTrusted("templates:category:update", (_event, categoryId, input) =>
+    withTemplateMutation(() => updateCustomTemplateCategory(categoryId, input)),
+  );
+  handleTrusted("templates:category:delete", (_event, categoryId) =>
+    withTemplateMutation(() => deleteCustomTemplateCategory(categoryId)),
+  );
+  handleTrusted("templates:set-category", (_event, relativePath, categoryId, root) =>
+    withTemplateMutation(() => setTemplateCategory(relativePath, categoryId, root)),
+  );
+  handleTrusted("templates:set-summary", (_event, relativePath, summary, root) =>
+    withTemplateMutation(() => setTemplateSummary(relativePath, summary, root)),
   );
   handleTrusted("templates:open", (_event, filePath) => openTemplateFile(filePath));
   handleTrusted("shell:open-problem", async (_event, url) => {
@@ -2793,6 +3252,7 @@ app.on("before-quit", (event) => {
       studyTimerQuitFlush = Promise.allSettled([
         timerFlush,
         studyMutationQueue.catch(() => undefined),
+        templateMutationQueue.catch(() => undefined),
       ]).then(() => flushAtomicJsonWrites()).finally(() => {
         studyTimerQuitFlushed = true;
         setImmediate(() => app.quit());

@@ -1,21 +1,33 @@
 import { Check, FolderPlus, Pencil, Plus, Trash2, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { saveProblemList, setProblemListMembership } from "../../electron/shared/problem-lists.mjs";
 import { problemKey } from "../lib/codeforces";
 import "./problem-lists.css";
 
-export default function ProblemListsControl({ lists, selectedId, onSelect, onChange, problem, onCloseProblem }) {
+export default function ProblemListsControl({ lists, selectedId, onSelect, onChange, problem, allProblems = [], onCloseProblem }) {
   const [mode, setMode] = useState(null);
   const [name, setName] = useState("");
+  const [problemSearch, setProblemSearch] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const selected = lists.find((item) => item.id === selectedId);
   const open = Boolean(mode || problem);
+  const managedProblems = useMemo(() => {
+    const query = problemSearch.trim().toLocaleLowerCase("zh-CN");
+    const result = allProblems.filter((candidate) => {
+      if (!query) return true;
+      const key = problemKey(candidate);
+      const haystack = `${key} ${candidate.name || ""} ${(candidate.tags || []).join(" ")}`;
+      return haystack.toLocaleLowerCase("zh-CN").includes(query);
+    });
+    return result.slice(0, 300);
+  }, [allProblems, problemSearch]);
 
   function close() {
     if (saving) return;
     setMode(null);
+    setProblemSearch("");
     setError("");
     onCloseProblem();
   }
@@ -29,6 +41,7 @@ export default function ProblemListsControl({ lists, selectedId, onSelect, onCha
 
   function edit(nextMode) {
     setName(nextMode === "rename" ? selected.name : "");
+    setProblemSearch("");
     setError("");
     setMode(nextMode);
   }
@@ -78,6 +91,20 @@ export default function ProblemListsControl({ lists, selectedId, onSelect, onCha
     }
   }
 
+  async function toggleSelectedProblem(candidate) {
+    if (saving || !selected) return;
+    setSaving(true);
+    setError("");
+    try {
+      const key = problemKey(candidate);
+      await persist(setProblemListMembership(lists, selected.id, key, !selected.problemKeys.includes(key)));
+    } catch (reason) {
+      setError(reason.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
   return (
     <>
       <div className="problem-list-controls" aria-label="自建题单">
@@ -87,6 +114,7 @@ export default function ProblemListsControl({ lists, selectedId, onSelect, onCha
         </select>
         <button type="button" onClick={() => edit("create")} title="新建题单"><Plus size={15} /><span>新建题单</span></button>
         {selected ? <>
+          <button type="button" onClick={() => edit("manage")} title="管理题单题目"><FolderPlus size={14} /><span>管理题目</span></button>
           <button type="button" onClick={() => edit("rename")} title="重命名题单" aria-label="重命名题单"><Pencil size={14} /></button>
           <button type="button" onClick={() => edit("delete")} title="删除题单" aria-label="删除题单"><Trash2 size={14} /></button>
         </> : null}
@@ -100,7 +128,37 @@ export default function ProblemListsControl({ lists, selectedId, onSelect, onCha
               <button type="button" aria-label="关闭题单窗口" onClick={close} disabled={saving}><X size={18} /></button>
             </header>
             {error ? <p className="problem-list-error" role="alert">{error}</p> : null}
-            {mode ? (
+            {mode === "manage" ? (
+              <>
+                <p>在当前题单中搜索题目，点击即可添加或移除。</p>
+                <label className="problem-list-search">
+                  <span>搜索题号、题名或标签</span>
+                  <input
+                    autoFocus
+                    value={problemSearch}
+                    onChange={(event) => setProblemSearch(event.target.value)}
+                    placeholder="例如：1900-A、图论、DP"
+                  />
+                </label>
+                <div className="problem-list-picker problem-list-picker--manage">
+                  {managedProblems.length ? managedProblems.map((candidate) => {
+                    const key = problemKey(candidate);
+                    const included = selected?.problemKeys.includes(key);
+                    return (
+                      <button key={key} type="button" aria-pressed={included} disabled={saving} onClick={() => toggleSelectedProblem(candidate)}>
+                        <span className={included ? "is-included" : ""}>{included ? <Check size={15} /> : <Plus size={15} />}</span>
+                        <strong data-i18n-preserve>{key} · {candidate.name}</strong>
+                        <small>{candidate.rating || "—"}</small>
+                      </button>
+                    );
+                  }) : <p>没有匹配的题目，请换一个搜索词。</p>}
+                </div>
+                <footer>
+                  <span>{selected?.problemKeys.length || 0} 道题已在当前题单</span>
+                  <button type="button" className="primary-button" disabled={saving} onClick={close}>完成</button>
+                </footer>
+              </>
+            ) : mode ? (
               <form onSubmit={submit}>
                 {mode === "delete" ? <p>删除题单后，题目仍保留在题库中。</p> : (
                   <label className="problem-list-name">题单名称

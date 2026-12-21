@@ -8,7 +8,7 @@ const outputRoot = path.join(projectRoot, "output", "playwright", "template-summ
 const userDataRoot = path.join(outputRoot, `user-data-${Date.now()}`);
 const rootA = path.join(outputRoot, "library-a");
 const rootB = path.join(outputRoot, "library-b");
-const summary = "题意：验证保存后的题目大意不会在刷新、重启或切换目录后消失。";
+const summary = `题意：验证保存后的题目大意不会在刷新、重启或切换目录后消失。${"持久化长文本。".repeat(260)}末尾校验标记。`;
 fs.mkdirSync(userDataRoot, { recursive: true });
 fs.writeFileSync(path.join(userDataRoot, "study.json"), JSON.stringify({ settings: { language: "zh-CN", reduceMotion: true, autoSync: false } }));
 fs.mkdirSync(rootA, { recursive: true });
@@ -51,6 +51,7 @@ async function expectSummary(page) {
   await page.waitForSelector(".template-summary-dialog__reader");
   const text = await page.locator(".template-summary-dialog__reader").innerText();
   assert.match(text, /验证保存后的题目大意不会在刷新、重启或切换目录后消失/);
+  assert.match(text, /末尾校验标记/);
 }
 
 (async () => {
@@ -68,6 +69,8 @@ async function expectSummary(page) {
   let config = JSON.parse(fs.readFileSync(path.join(userDataRoot, "template-library.json"), "utf8"));
   const rootAKey = Object.keys(config.profiles).find((key) => key.endsWith("/library-a"));
   assert.ok(rootAKey && config.profiles[rootAKey].summaries["persistent.cpp"], "Saved summary must be retained in the root profile");
+  assert.ok(config.profiles[rootAKey].summaries["persistent.cpp"].length > 1200, "Long summaries must not be truncated to the legacy limit");
+  assert.match(config.profiles[rootAKey].summaries["persistent.cpp"], /末尾校验标记/);
   const rootBKey = rootB.replace(/\\/g, "/").toLowerCase();
   config = {
     ...config,

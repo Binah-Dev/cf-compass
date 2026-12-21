@@ -105,10 +105,23 @@ contextBridge.exposeInMainWorld("cfBridge", {
   getTemplateLibrary: () => ipcRenderer.invoke("templates:get"),
   refreshTemplateLibrary: () => ipcRenderer.invoke("templates:refresh"),
   chooseTemplateLibraryFolder: () => ipcRenderer.invoke("templates:choose-folder"),
-  setTemplateCategory: (relativePath, categoryId) =>
-    ipcRenderer.invoke("templates:set-category", relativePath, categoryId),
-  setTemplateSummary: (relativePath, summary) =>
-    ipcRenderer.invoke("templates:set-summary", relativePath, summary),
+  getVsCodeSnippetLibrary: () => ipcRenderer.invoke("templates:vscode-snippets:get"),
+  chooseVsCodeSnippetFolder: () => ipcRenderer.invoke("templates:vscode-snippets:choose-folder"),
+  createVsCodeTemplate: (input) => ipcRenderer.invoke("templates:vscode-snippets:create", input),
+  createAlgorithmTemplate: (input) => ipcRenderer.invoke("templates:algorithm:create", input),
+  createTemplateCategory: (input) => ipcRenderer.invoke("templates:category:create", input),
+  updateTemplateCategory: (categoryId, input) =>
+    ipcRenderer.invoke("templates:category:update", categoryId, input),
+  deleteTemplateCategory: (categoryId) =>
+    ipcRenderer.invoke("templates:category:delete", categoryId),
+  readManagedTemplate: (input) => ipcRenderer.invoke("templates:manager:read", input),
+  saveManagedTemplate: (input) => ipcRenderer.invoke("templates:manager:save", input),
+  deleteManagedTemplate: (input) => ipcRenderer.invoke("templates:manager:delete", input),
+  copyManagedTemplate: (input) => ipcRenderer.invoke("templates:manager:copy", input),
+  setTemplateCategory: (relativePath, categoryId, root) =>
+    ipcRenderer.invoke("templates:set-category", relativePath, categoryId, root),
+  setTemplateSummary: (relativePath, summary, root) =>
+    ipcRenderer.invoke("templates:set-summary", relativePath, summary, root),
   openTemplateFile: (filePath) => ipcRenderer.invoke("templates:open", filePath),
   openProblem: (url) => ipcRenderer.invoke("shell:open-problem", url),
   minimize: () => ipcRenderer.send("window:minimize"),
