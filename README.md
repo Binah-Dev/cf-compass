@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./build/icon.png" width="108" alt="CF Compass 图标" />
+  <img src="https://raw.githubusercontent.com/Binah-Dev/cf-compass/main/build/icon.png" width="108" alt="CF Compass 图标" />
 </p>
 
 <h1 align="center">CF Compass</h1>
@@ -34,13 +34,25 @@
   <strong><a href="https://github.com/Binah-Dev/cf-compass/releases/latest">⬇ 下载 Windows / Linux / macOS 版本</a></strong>
 </p>
 
-![CF Compass 题库工作台](./docs/screenshots/dashboard-sky.png)
+![CF Compass 题库工作台](https://raw.githubusercontent.com/Binah-Dev/cf-compass/main/docs/screenshots/dashboard-sky.png)
 
 <p align="center"><sub>题库工作台 · 天空蓝主题 · 仓库内置虚构演示数据</sub></p>
 
-## 当前版本：v4.0.1
+## 当前版本：v4.3.3
 
-v4 把 CF Compass 从一组训练页面升级为一套可持续使用的桌面工作台；v4.0.1 在功能保持不变的基础上，补充了更适合日常使用的 Windows 安装版。
+v4.3.3 新增计划题单计时表，继续保留自定义训练赛与 Windows 安装版更新，下载入口见 [Latest Release](https://github.com/Binah-Dev/cf-compass/releases/latest)。
+
+- **计划题单计时表**：在「计划题单 → 计时表」打开独立窗口，使用正向、反向或定点计时；只有定点模式响铃，支持有播放上限的默认短铃声和本地音频。用法与恢复边界见 [计时表说明](./docs/study-timer.md)。
+- **自定义训练赛**：从题库、收藏或目标题单选题，设置顺序与时长，查看已有做题记录；开始后锁定组题，倒计时和会话重启可恢复。
+- **独立隐藏标签与难度**：两个开关分别控制训练页和结果页的信息；按绑定账号、完整题号与本场提交时间统计结果，不计入官方或综合估计 Rating。
+- **Windows 安装版更新**：在「数据中心 → 应用更新」检查稳定版；下载和安装由用户明确操作，训练进行中阻止安装。v4.2.2 及更早版本需先手动安装一次 v4.3.1。
+- **专属侧栏图标**：自定义训练赛使用与现有侧栏同风格的「秒表＋播放符号」，更容易辨认。
+
+继续保留 v4.2.2 的静态 AppImage runtime、AppStream 信息、外部工具使用的 `.AppImage.zsync` 和离线演示工作台。AppImage 版本通过外部工具更新，不在应用内自动检查、下载或安装。
+
+v4.2.1 的综合估计 Rating、今日训练、赛事复盘与本地笔记继续保留。综合估计按参加时间合并符合条件的正式赛与虚拟赛，仅供训练参考，不覆盖官方数据；手动训练参考分始终优先。相关规则见 [v4.2.1 说明](./docs/releases/v4.2.1.md)，核心训练与估计不需要 AI。
+
+Ubuntu / Debian 用户优先选择 `.deb`。受用户命名空间限制的 Ubuntu 24.04 运行 AppImage 前，需要一次性管理员许可，安装到固定路径并配置对应的 AppArmor 许可，详见 [Linux 安装与沙箱说明](./docs/linux-appimage.md)。这不代表 AppImage 在所有 Linux 系统上都能直接启动。
 
 | v4 重点 | 现在可以做什么 |
 | --- | --- |
@@ -49,7 +61,7 @@ v4 把 CF Compass 从一组训练页面升级为一套可持续使用的桌面�
 | 全局学习记录 | 在题库、今日训练、复习、比赛和推荐结果中使用同一套笔记与目标题单。 |
 | 可定制桌面工作台 | 隐藏、恢复和调整左侧功能入口顺序，切换字号与全页赛事复盘布局。 |
 
-完整变化见 [v4.0.1 发布说明](./docs/releases/v4.0.1.md) 与 [v4.0.0 功能说明](./docs/releases/v4.0.0.md)。
+完整变化见 [v4.3.3 发布说明](./docs/releases/v4.3.3.md)。Linux 分发的历史验证见 [v4.2.2 发布说明](./docs/releases/v4.2.2.md)，既有功能见 [v4.0.0 功能说明](./docs/releases/v4.0.0.md)。
 
 ## 为什么是 CF Compass
 
@@ -87,7 +99,7 @@ CF Compass 的应用界面现已支持 **简体中文 / English 一键切换**�
 - 日期、数字、动态计数、状态提示、搜索框和无障碍标签会随界面语言切换。
 - Codeforces 官方题名、本地模板文件名、模板题意和用户笔记保持原文，软件不会擅自机器翻译用户内容。
 
-![CF Compass English interface](./docs/screenshots/dashboard-en.png)
+![CF Compass English interface](https://raw.githubusercontent.com/Binah-Dev/cf-compass/main/docs/screenshots/dashboard-en.png)
 
 <p align="center"><sub>English 界面 · 使用虚构演示账号，不包含本机路径或私人训练数据</sub></p>
 
@@ -107,7 +119,7 @@ CF Compass 的应用界面现已支持 **简体中文 / English 一键切换**�
 
 ### 2. 今日训练：把模糊目标变成可执行题单
 
-![CF Compass 今日训练](./docs/screenshots/today-training.png)
+![CF Compass 今日训练](https://raw.githubusercontent.com/Binah-Dev/cf-compass/main/docs/screenshots/today-training.png)
 
 <p align="center"><sub>三段式推荐、到期复习与薄弱专题在同一页完成</sub></p>
 
@@ -126,7 +138,7 @@ CF Compass 的应用界面现已支持 **简体中文 / English 一键切换**�
 
 ### 3. 复习库：让 AC 不再等于“从此忘记”
 
-![CF Compass 复习库](./docs/screenshots/review-library.png)
+![CF Compass 复习库](https://raw.githubusercontent.com/Binah-Dev/cf-compass/main/docs/screenshots/review-library.png)
 
 <p align="center"><sub>按标签、Rating、通过次数与复习状态重新找到值得回看的题</sub></p>
 
@@ -142,7 +154,7 @@ CF Compass 的应用界面现已支持 **简体中文 / English 一键切换**�
 
 #### 复习时间轴：把训练历史还原成一条可回看的路线
 
-![CF Compass 复习时间轴](./docs/screenshots/review-timeline.png)
+![CF Compass 复习时间轴](https://raw.githubusercontent.com/Binah-Dev/cf-compass/main/docs/screenshots/review-timeline.png)
 
 <p align="center"><sub>按日期聚合通过记录；演示账号与训练数据已获授权，未包含电脑路径等设备信息</sub></p>
 
@@ -158,13 +170,21 @@ CF Compass 的应用界面现已支持 **简体中文 / English 一键切换**�
 
 ### 4. 赛事复盘：把一场比赛拆成可以改进的证据
 
-![CF Compass 赛事复盘](./docs/screenshots/contest-replay.png)
+![CF Compass 赛事复盘总览](https://raw.githubusercontent.com/Binah-Dev/cf-compass/main/docs/screenshots/contest-replay.png)
 
-<p align="center"><sub>表现分、实际排名、Rating 变化与逐题状态集中呈现</sub></p>
+<p align="center"><sub>原有赛事复盘总览（旧版界面），保留展示比赛列表与成绩概览；下方为开发中的统一布局。</sub></p>
+
+![CF Compass 正式比赛复盘](https://raw.githubusercontent.com/Binah-Dev/cf-compass/main/docs/screenshots/contest-replay-official-zh.png)
+
+<p align="center"><sub>正式比赛：统一场内指标，保留官方排名与 Rating 变化。虚构测试数据；截图展示统一布局。</sub></p>
+
+![CF Compass 虚拟比赛复盘](https://raw.githubusercontent.com/Binah-Dev/cf-compass/main/docs/screenshots/contest-replay-virtual-zh.png)
+
+<p align="center"><sub>虚拟比赛：沿用相同布局和题目操作，单独标注本场估分、参考位次与估算边界，不伪装成官方成绩。画面为合成测试数据，不用于证明估分精度。</sub></p>
 
 赛事复盘不只记录最终名次，还会整理比赛过程与赛后状态：
 
-- 筛选并浏览有效参加的 Rated 比赛。
+- 在同一列表筛选正式 Rated、虚拟及其他未计分场次。
 - 查看估算表现分、实际排名、Rating 变化和通过数量。
 - 展开比赛，逐题查看赛时结果、尝试次数与当前掌握状态。
 - 区分赛时 AC、赛后补题和仍待解决的问题。
@@ -182,7 +202,7 @@ AI 比赛复盘把比赛结果和提交过程整理成可执行的复盘建议�
 - 功能默认关闭，不参与自动同步。AI 输出只用于复盘建议，不替代 Codeforces 官方结果，也不会自动修改题目笔记、复习反馈或训练计划。
 - 训练建议基于本机同步的 Codeforces 题库先做硬筛选，排除本场原题、已解决、已计划、重复和无效候选，再展示题目、难度与推荐依据；用户确认后才会收藏、记录笔记或加入目标题单。
 
-![CF Compass 源码增强复盘](./docs/screenshots/contest-ai-diff.png)
+![CF Compass 源码增强复盘](https://raw.githubusercontent.com/Binah-Dev/cf-compass/main/docs/screenshots/contest-ai-diff.png)
 
 ### 5. 全局笔记与目标题单：让“以后再做”真的有下文
 
@@ -191,13 +211,14 @@ AI 比赛复盘把比赛结果和提交过程整理成可执行的复盘建议�
 - 在题库、今日训练、复习库、赛事复盘、AI 推荐和目标题单中打开同一份题目笔记。
 - 将想学、想补或想重做的题加入目标题单，并按加入时间、难度或状态排序。
 - 目标题单可以独立打开、调整窗口大小；完成项保留划线状态，方便回看训练轨迹。
+- 在「计划题单 → 计时表」或独立题单窗口打开辅助计时窗口；重复打开会显示同一个窗口。开始后保存状态，关闭计时窗口不暂停，未开始的输入不保留。
 - 笔记和题单在窗口之间同步，随本地学习数据一起导出、导入和备份。
 
 它像训练系统里的“收件箱”：灵感、欠账和下一步先可靠地接住，再由你决定什么时候处理。
 
 ### 6. 赛事中心：把参赛计划也放进训练系统
 
-![CF Compass 赛事中心](./docs/screenshots/contest-center.png)
+![CF Compass 赛事中心](https://raw.githubusercontent.com/Binah-Dev/cf-compass/main/docs/screenshots/contest-center.png)
 
 <p align="center"><sub>在全部场次中搜索、筛选并判断下一场值得参加的比赛</sub></p>
 
@@ -214,7 +235,7 @@ AI 比赛复盘把比赛结果和提交过程整理成可执行的复盘建议�
 
 ### 7. 本地模板库：代码、题意和适用场景放在一起
 
-![CF Compass 模板库](./docs/screenshots/template-library.png)
+![CF Compass 模板库](https://raw.githubusercontent.com/Binah-Dev/cf-compass/main/docs/screenshots/template-library.png)
 
 <p align="center"><sub>按算法分类浏览本地源码，并直接回到 VS Code</sub></p>
 
@@ -225,11 +246,14 @@ AI 比赛复盘把比赛结果和提交过程整理成可执行的复盘建议�
 - 按名称、题意、相对路径、算法分类和编程语言搜索。
 - 在卡片上查看来源、置信度、文件大小与摘要状态。
 - 点击模板直接回到 VS Code 中的对应源码。
+- 模板卡片可加入待做题单，并从独立题单窗口直接用 VS Code 打开；标记完成后，卡片、算法分类和全库复习进度同步更新，支持再次复习，状态与排序在重启后保留。
+- 待做默认按加入先后追加，支持拖动调整；模板按每轮待做完成累计次数，取消完成撤回本轮计数，移出队列仍保留累计次数。
+- 题库支持创建、命名和重命名个人题单；题目可收录到多份题单，按题单查看、筛选或移出，随学习记录保存与备份。
 - 刷新目录即可发现新增或调整后的模板文件。
 
 更特别的是，每个源码模板都可以拥有一份适合阅读的“题目大意”：
 
-![CF Compass 模板题意阅读](./docs/screenshots/template-summary.png)
+![CF Compass 模板题意阅读](https://raw.githubusercontent.com/Binah-Dev/cf-compass/main/docs/screenshots/template-summary.png)
 
 - 保存紧凑的题意、输入输出、关键约束、适用场景和复杂度。
 - 把混在一行的结构拆成清晰章节，合并异常空行。
@@ -240,7 +264,7 @@ AI 比赛复盘把比赛结果和提交过程整理成可执行的复盘建议�
 
 ### 8. 数据中心：数据属于你，而不是某个云端账户
 
-![CF Compass 数据中心](./docs/screenshots/data-center.png)
+![CF Compass 数据中心](https://raw.githubusercontent.com/Binah-Dev/cf-compass/main/docs/screenshots/data-center.png)
 
 - 训练记录、笔记、复习状态与设置默认保存在本机。
 - 增量同步只拉取新提交，题目全集在缓存有效期内直接复用。
@@ -281,7 +305,7 @@ AI 比赛复盘把比赛结果和提交过程整理成可执行的复盘建议�
 
 开源版固定保留三套纯 CSS 主题，不依赖第三方壁纸或角色素材。
 
-![CF Compass 三套主题色选择器](./docs/screenshots/theme-picker.png)
+![CF Compass 三套主题色选择器](https://raw.githubusercontent.com/Binah-Dev/cf-compass/main/docs/screenshots/theme-picker.png)
 
 | 主题 | 标识 | 主色 | 视觉气质 |
 | --- | --- | --- | --- |
@@ -293,7 +317,7 @@ AI 比赛复盘把比赛结果和提交过程整理成可执行的复盘建议�
 
 开源版不打包第三方角色图片，但支持用户从原作者或官方渠道自行取得 PNG、JPG、WebP、MP4、WebM 素材，再通过 **外观设置 → 本地人物与背景 → 导入本地素材** 一键载入。文件只会复制到 CF Compass 的本机数据目录，不进入项目源码，也不会随同步上传。
 
-![完整本地人物素材库效果示意](./docs/screenshots/optional-character-assets-local-library.png)
+![完整本地人物素材库效果示意](https://raw.githubusercontent.com/Binah-Dev/cf-compass/main/docs/screenshots/optional-character-assets-local-library.png)
 
 > 图中角色图片来自用户自行准备的本地资源，仅用于展示完整素材库的界面效果；GitHub 仓库和 Windows EXE 均不包含这些第三方原图。
 
@@ -301,36 +325,67 @@ AI 比赛复盘把比赛结果和提交过程整理成可执行的复盘建议�
 
 三种可见度模式、五项画面参数、九宫格焦点和自动化开关见 [外观设置完整指南](./docs/APPEARANCE_GUIDE.md)。
 
+### 外观参数与自动化设置演示
+
+![CF Compass 外观与背景可见度设置](https://raw.githubusercontent.com/Binah-Dev/cf-compass/main/docs/screenshots/appearance-controls-visibility.png)
+
+<p align="center"><sub>外观参数与背景可见度设置示意；截图为已有版本，实际控件以当前应用为准。</sub></p>
+
+![CF Compass 自动化设置](https://raw.githubusercontent.com/Binah-Dev/cf-compass/main/docs/screenshots/appearance-controls-automation.png)
+
+<p align="center"><sub>自动化选项界面示意，具体行为由本机设置控制。</sub></p>
+
 ## 快速开始
 
 ### 下载桌面版本
 
-打开 [Latest Release](https://github.com/Binah-Dev/cf-compass/releases/latest)，按设备下载：
+打开 [Latest Release](https://github.com/Binah-Dev/cf-compass/releases/latest)，按设备下载。v4.3.3 提供六个程序包和三项更新数据：
 
-```text
-Windows x64（推荐安装版）: CF-Compass-4.0.1-Windows-x64-Setup.exe
-Windows x64（便携版）:     CF-Compass-4.0.1-Windows-x64-portable.exe
-Linux x64（沿用 v4.0.0）: CF-Compass-4.0.0-Linux-x86_64.AppImage
-Linux Debian x64（沿用 v4.0.0）: CF-Compass-4.0.0-Linux-amd64.deb
-macOS Intel（沿用 v4.0.0）: CF-Compass-4.0.0-macOS-x64.dmg
-macOS Apple 芯片（沿用 v4.0.0）: CF-Compass-4.0.0-macOS-arm64.dmg
-```
+| 平台或用途 | 文件 |
+| --- | --- |
+| Windows x64（推荐安装版） | `CF-Compass-4.3.3-Windows-x64-Setup.exe` |
+| Windows x64（便携版） | `CF-Compass-4.3.3-Windows-x64-portable.exe` |
+| Windows 安装版更新数据 | `CF-Compass-4.3.3-Windows-x64-Setup.exe.blockmap` |
+| Windows 稳定版更新元数据 | `latest.yml` |
+| Linux x64 AppImage | `CF-Compass-4.3.3-x86_64.AppImage` |
+| Linux AppImage 更新数据 | `CF-Compass-4.3.3-x86_64.AppImage.zsync` |
+| Linux Debian x64 | `CF-Compass-4.3.3-Linux-amd64.deb` |
+| macOS Intel | `CF-Compass-4.3.3-macOS-x64.dmg` |
+| macOS Apple 芯片 | `CF-Compass-4.3.3-macOS-arm64.dmg` |
 
-Windows 用户推荐下载 `Setup.exe` 安装版：应用只在安装时解压，之后从已安装目录直接启动，速度更稳定。`portable.exe` 便携版无需安装，但每次启动都要先释放程序文件，在机械硬盘、低速设备或杀毒软件扫描环境下会明显更慢。v4.0.1 只调整 Windows 分发方式，因此 Release 原样附带已经通过 v4.0.0 发布验证的 Linux 与 macOS 包，文件名保留真实版本号 `4.0.0`。Linux 可选择 AppImage 或 Debian 包；macOS 请按芯片选择 Intel 或 Apple 芯片版本。v3.12.1 起 macOS 应用会执行完整的 ad-hoc 签名与 CI 签名校验，但由于项目尚无付费 Apple Developer ID，仍未经过 Apple 公证，首次打开时可能需要在“隐私与安全性”中确认来源。
+`.blockmap`、`latest.yml` 和 `.zsync` 供更新工具读取，不是程序包，也无需手动运行。Release 不附带独立 `.sha256` 或 `SHA256SUMS.txt` 文件。
 
-每个安装包旁都有同名 `.sha256`，Release 还提供汇总文件 `SHA256SUMS.txt`。例如 Windows 可在 PowerShell 中运行：
+Windows 用户推荐下载 `Setup.exe` 安装版：应用只在安装时解压，之后从已安装目录直接启动，速度更稳定。`portable.exe` 便携版无需安装，但每次启动都要先释放程序文件，在机械硬盘、低速设备或杀毒软件扫描环境下会明显更慢。各平台包由同一版本提交在对应原生环境构建，通过发布门禁后才开放下载。
+
+Ubuntu / Debian 推荐下载 `.deb`，通过系统包管理器安装或覆盖升级。AppImage 适合需要便携文件的用户，其静态 runtime 不再依赖系统 `libfuse2`，但仍需要可用的 FUSE 设备、辅助工具和兼容的桌面运行环境。受限制的 Ubuntu 24.04 需要先按 [Linux 安装与沙箱说明](./docs/linux-appimage.md) 将文件安装到管理员拥有的 `/opt/cf-compass/CF-Compass.AppImage`，并完成该精确路径的 AppArmor 管理员许可；应用不会自动关闭 Chromium 沙箱。
+
+macOS 请按芯片选择 Intel 或 Apple 芯片版本。v3.12.1 起 macOS 应用会执行完整的 ad-hoc 签名与 CI 签名校验，但由于项目尚无付费 Apple Developer ID，仍未经过 Apple 公证，首次打开时可能需要在“隐私与安全性”中确认来源。
+
+### Windows 升级
+
+v4.2.2 及更早 Windows 版本需先手动下载并安装 v4.3.1 的 `Setup.exe`。之后可在「数据中心 → 应用更新」检查后续稳定版；自动检查可关闭，下载与退出安装均需明确操作。便携版仍通过 Release 手动更新，正在进行自定义训练赛时不能安装更新。
+
+### Linux 升级
+
+v4.2.1 及更早 AppImage 没有标准更新信息，需从 Release **手动下载当前 v4.3.3**。从 v4.2.2 起，稳定版 AppImage 嵌入更新目标，外部 AppImageUpdate 等工具可利用同一 Release 中匹配的 `.AppImage.zsync` 查找后续稳定版本；`.zsync` 是更新数据，不是另一个安装包，也不需要手动运行。AppImage 版本不在应用内自动检查、下载或安装更新。
+
+元数据和本地重构验证不能代替真实的公网跨版本升级验证。使用上述 Ubuntu 24.04 固定路径安装方式时，先在用户可写目录用外部工具更新副本，再由管理员安装到固定路径，不要以 root 身份运行更新工具的图形界面。`.deb` 用户下载新版 `.deb` 后用系统包管理器覆盖安装。升级前可在数据中心导出重要数据，已有用户数据与本地素材配置继续沿用。
+
+### 下载校验与系统提示
+
+最新版 Release 不再附带单独的 `.sha256` 或 `SHA256SUMS.txt` 文件，减少下载列表中的重复条目。需要核对时，可将 GitHub 在安装包资产下显示的 SHA-256 摘要与本机计算结果比较。例如 Windows 可在 PowerShell 中运行：
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\CF-Compass-4.0.1-Windows-x64-Setup.exe
+Get-FileHash -Algorithm SHA256 .\CF-Compass-4.3.3-Windows-x64-Setup.exe
 ```
 
-Linux 或 macOS 可运行：
+Linux 可运行：
 
 ```bash
-sha256sum -c SHA256SUMS.txt --ignore-missing
+sha256sum CF-Compass-4.3.3-x86_64.AppImage
 ```
 
-macOS 也可使用 `shasum -a 256 <文件名>`，将结果与对应 `.sha256` 文件核对。
+macOS 可运行 `shasum -a 256 <文件名>`，与 GitHub 资产下显示的摘要比较。
 
 如果 macOS 在完成校验后仍将未公证应用提示为“已损坏”，请先把应用复制到 `/Applications`，再运行：
 
@@ -338,9 +393,9 @@ macOS 也可使用 `shasum -a 256 <文件名>`，将结果与对应 `.sha256` �
 xattr -dr com.apple.quarantine "/Applications/CF Compass.app"
 ```
 
-该命令只应对从本仓库 Release 下载且 SHA-256 一致的文件使用。
+该命令只应对从本仓库 Release 下载、并已与 GitHub 资产摘要核对一致的文件使用。
 
-当前公开构建未购买商业代码签名证书，因此 Windows SmartScreen 可能显示“未知发布者”。请只从本仓库 Release 下载，并在运行前核对 SHA-256；这不影响应用功能。
+当前公开构建未购买商业代码签名证书，因此 Windows SmartScreen 可能显示“未知发布者”。请只从本仓库 Release 下载；如需核对完整性，可将本机 SHA-256 与 GitHub 资产摘要比较。这不影响应用功能。
 
 ### 从源码运行
 
@@ -386,9 +441,9 @@ pnpm desktop:build:linux
 pnpm desktop:build:mac
 ```
 
-构建产物位于 `release/`，不会提交到 Git。正式 Release 提供 Windows x64 安装版与便携版、Linux x64、macOS Intel 与 macOS Apple 芯片包，并附独立 SHA-256 和总校验清单。
+构建产物位于 `release/`，不会提交到 Git。正式 Release 提供 Windows x64 安装版与便携版、Linux AppImage / deb、macOS Intel 与 macOS Apple 芯片包，以及 AppImage 的 `.zsync`、Windows 安装版的 `.blockmap` 和 `latest.yml` 更新数据。CI 内部保留 SHA-256 校验，Windows 更新器保留 SHA-512 校验，不发布任何 `.sha256` 或 `SHA256SUMS.txt` 附件。
 
-主分支和 Pull Request 会自动安装依赖、检查生产依赖安全性并运行重点回归测试；版本标签会在 GitHub Actions 的 Windows、Linux 与 macOS 环境中分别构建真实安装包，全部成功后才创建 Release。
+主分支和 Pull Request 会自动安装依赖、检查生产依赖安全性并运行重点回归测试；版本标签会在 GitHub Actions 的 Windows、Linux 与 macOS 环境中分别构建真实安装包，全部成功后创建草稿 Release，通过下载回验和 Windows 安装/便携版验证后才公开。
 
 ## 技术组成
 
@@ -478,6 +533,18 @@ cf-compass/
 日常使用推荐 `Setup.exe`：安装一次后直接从已安装目录启动。`portable.exe` 无需安装，适合临时体验或放在移动设备中，但每次启动都需要释放程序文件，可能更慢。
 
 </details>
+
+## 自定义训练赛
+
+左侧「自定义训练赛」使用专属秒表图标，可从题库、收藏或目标题单选题，设置顺序和时长，分别选择隐藏标签与难度后开始限时练习。训练会话保存在本地，重启可恢复；使用原账号在 Codeforces 原站提交，再同步本场结果并通过笔记和题单安排补题。自组训练不影响官方或综合估计 Rating。用法与提交统计边界见 [自定义训练赛说明](./docs/custom-training.md)。
+
+## 计划题单计时表
+
+在「计划题单 → 计时表」选择正向计时、反向计时或定点计时。正向和反向计时静音；定点计时可使用默认短铃声或不超过 20 MiB 的本地音频，试听与到时播放最多 15 秒、不循环。开始后状态保存在本机，关闭辅助窗口后继续；退出应用或休眠时不能准时响铃，恢复后按系统时间校准并补提示。尚未开始的输入只保留在当前窗口。详细操作及迁移边界见 [计时表说明](./docs/study-timer.md)。
+
+## Windows 安装版更新
+
+从 v4.3.1 起，Windows x64 安装版在「数据中心 → 应用更新」检查稳定版，用户主动下载并确认安装；自动检查不自动下载或安装。便携版和其他运行方式仍通过发布页手动更新。v4.2.2 及更早版本需要先手动安装一次 v4.3.1。使用、校验边界和发布资产见 [Windows 更新说明 / Windows updates](./docs/windows-auto-update.md)。
 
 ## 许可证
 

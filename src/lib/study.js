@@ -1,4 +1,8 @@
 import { normalizeAiReview } from "./ai";
+import { normalizeTrainingProfiles } from "../../electron/shared/training-profile.mjs";
+import { normalizeProblemLists } from "../../electron/shared/problem-lists.mjs";
+import { getTrainingSessions, replaceTrainingSessions } from "./custom-training";
+import { sanitizeTrainingStore } from "./training-session-model.mjs";
 
 const STUDY_KEY = "cf-compass-study-v1";
 const ACTIVITY_KEY = "cf-compass-activity-v1";
@@ -9,7 +13,10 @@ export const DEFAULT_STUDY_DATA = {
   reviews: {},
   aiReviews: {},
   contestQueue: [],
+  contestQueueProblems: {},
   plan: null,
+  trainingProfiles: {},
+  problemLists: [],
   settings: {
     language: "zh-CN",
     themeVersion: 6,
@@ -37,6 +44,9 @@ export const DEFAULT_STUDY_DATA = {
     wallpaperScale: 100,
     wallpaperPosition: "center center",
     panelOpacity: 72,
+    panelBlur: 12,
+    panelShadow: 30,
+    wallpaperShade: 15,
     wallpaperFavorites: [],
     wallpaperLocked: true,
     randomWallpaperOnPageChange: false,
@@ -100,6 +110,7 @@ export function normalizeStudyData(value) {
     aiReviews[String(key).slice(0, 80)] = {
       ...normalizeAiReview(review),
       contestId: Number(review.contestId) || null,
+      replayId: String(review.replayId || review.contestId || "").slice(0, 80),
       contestName: String(review.contestName || "").slice(0, 240),
       provider: String(review.provider || "deepseek").slice(0, 40),
       model: String(review.model || "").slice(0, 100),
@@ -117,6 +128,8 @@ export function normalizeStudyData(value) {
   return {
     ...DEFAULT_STUDY_DATA,
     ...source,
+    trainingProfiles: normalizeTrainingProfiles(source.trainingProfiles),
+    problemLists: normalizeProblemLists(source.problemLists),
     notes: { ...(source.notes || {}) },
     reviews: { ...(source.reviews || {}) },
     aiReviews,
@@ -152,6 +165,15 @@ export async function saveStudyData(value) {
   }
   localStorage.setItem(STUDY_KEY, JSON.stringify(safe));
   return safe;
+}
+
+export async function saveProblemLists(lists) {
+  const safe = normalizeProblemLists(lists);
+  if (window.cfBridge) {
+    if (!window.cfBridge.setProblemLists) throw new Error("请重启 CF Compass 以保存自建题单");
+    return normalizeStudyData(await window.cfBridge.setProblemLists(safe));
+  }
+  return saveStudyData({ ...await loadStudyData(), problemLists: safe });
 }
 
 export async function saveProblemNote(problemKey, note) {
@@ -211,7 +233,7 @@ export async function exportAllData(data, favorites, study) {
     version: 1,
     createdAt: new Date().toISOString(),
     reason: "browser-export",
-    data: { cache: data, favorites: [...favorites], study },
+    data: { cache: data, favorites: [...favorites], study, customTraining: await getTrainingSessions() },
   });
   return { canceled: false };
 }
@@ -240,9 +262,11 @@ export async function importAllData() {
   if (bundle.format !== "cf-compass-backup" || !bundle.data?.cache) {
     throw new Error("不是有效的 CF Compass 备份文件");
   }
+  const customTraining = bundle.data.customTraining == null ? null : sanitizeTrainingStore(bundle.data.customTraining);
   localStorage.setItem("cf-compass-cache-v1", JSON.stringify(bundle.data.cache));
   localStorage.setItem("cf-compass-favorites-v1", JSON.stringify(bundle.data.favorites || []));
   localStorage.setItem(STUDY_KEY, JSON.stringify(normalizeStudyData(bundle.data.study)));
+  if (customTraining) await replaceTrainingSessions(customTraining);
   return {
     canceled: false,
     cache: bundle.data.cache,

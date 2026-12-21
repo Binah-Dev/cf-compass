@@ -1,7 +1,7 @@
 {
   "name": "cf-compass",
   "desktopName": "cf-compass.desktop",
-  "version": "4.0.0",
+  "version": "4.4.2",
   "packageManager": "pnpm@11.19.0",
   "private": true,
   "author": {
@@ -10,17 +10,33 @@
   },
   "license": "MIT",
   "description": "A local-first training, review, and contest analysis companion for OI, ICPC, Codeforces, and competitive programmers.",
-  "homepage": "https://github.com/qeffg/cf-compass#readme",
+  "homepage": "https://github.com/Binah-Dev/cf-compass#readme",
   "bugs": {
-    "url": "https://github.com/qeffg/cf-compass/issues"
+    "url": "https://github.com/Binah-Dev/cf-compass/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/qeffg/cf-compass.git"
+    "url": "git+https://github.com/Binah-Dev/cf-compass.git"
   },
   "main": "electron/main.cjs",
   "type": "module",
   "scripts": {
+    "test:study-plan": "node scripts/test-study-plan-service.cjs",
+    "test:problem-lists": "node --test scripts/test-problem-lists.mjs",
+    "qa:problem-lists": "node scripts/qa-problem-lists.cjs",
+    "test:codeforces-transport": "node --test scripts/test-codeforces-transport.mjs scripts/test-codeforces-transport-adapters.mjs",
+    "test:study-timer": "node --test scripts/test-study-timer.mjs scripts/test-study-timer-audio.cjs",
+    "qa:study-timer": "node scripts/qa-study-timer.cjs",
+    "test:app-update": "node --test scripts/test-app-update-service.cjs scripts/test-release-assets.mjs",
+    "qa:app-update": "node scripts/qa-app-update.cjs",
+    "qa:app-update:main": "node scripts/qa-app-update-main.cjs",
+    "qa:app-update:local": "node scripts/qa-app-update-local.cjs",
+    "test:custom-training": "node --test scripts/test-custom-training.mjs scripts/test-custom-training-browser.mjs",
+    "qa:custom-training": "node scripts/qa-custom-training.cjs",
+    "test:virtual-rating": "node --test scripts/test-virtual-rating.cjs",
+    "qa:dual-rating": "node scripts/qa-dual-rating.cjs",
+    "test:training-profile": "node --test scripts/test-training-profile.mjs",
+    "qa:training-profile": "node scripts/qa-issue-31-training.cjs",
     "postinstall": "install-electron --no",
     "dev": "vite --host 127.0.0.1",
     "desktop": "concurrently -k \"pnpm dev\" \"wait-on tcp:5173 && cross-env VITE_DEV_SERVER_URL=http://127.0.0.1:5173 electron .\"",
@@ -28,25 +44,44 @@
     "preview": "vite preview --host 127.0.0.1",
     "verify": "vite build",
     "desktop:pack": "vite build && electron-builder --dir",
-    "desktop:build": "vite build && electron-builder --win portable --x64 --publish never",
+    "desktop:build": "vite build && electron-builder --win nsis portable --x64 --publish never",
     "desktop:build:linux": "vite build && electron-builder --linux AppImage deb --x64 --publish never",
     "desktop:build:mac": "vite build && electron-builder --mac dmg --x64 --arm64 --publish never",
     "qa:i18n": "node scripts/qa-i18n.cjs",
     "qa:i18n:first-launch": "node scripts/qa-i18n-first-launch.cjs",
+    "qa:avatar": "node scripts/qa-avatar.cjs",
     "qa:layout": "node scripts/qa-issue-13-layout.cjs",
     "qa:materials": "node scripts/qa-material-quarantine.cjs",
     "qa:template-summary": "node scripts/qa-template-summary-persistence.cjs",
     "qa:wallpaper": "node scripts/qa-wallpaper-engine.cjs",
     "benchmark:startup": "node scripts/benchmark-startup.cjs",
     "test:analytics": "node scripts/test-analytics.mjs",
+    "test:contest-sessions": "node --test scripts/test-contest-sessions.cjs",
+    "test:virtual-reference": "node --test scripts/test-virtual-reference.cjs",
+    "qa:contest-sessions": "node scripts/qa-issue-25-virtual.cjs",
+    "qa:typography": "pnpm run build && node scripts/qa-typography.cjs",
+    "qa:workbench": "pnpm run build && node scripts/qa-workbench-layout.cjs",
+    "test:workbench": "node --test scripts/test-workbench-layout.mjs",
+    "test:interaction": "node --test scripts/test-frame-queue.mjs",
+    "benchmark:interactions": "node scripts/benchmark-interactions.cjs",
+    "test:avatar": "node scripts/test-avatar-sources.mjs",
     "test:ai": "node scripts/test-ai-service.cjs",
     "test:recommendations": "node scripts/test-contest-recommendations.cjs",
     "test:codeforces-source": "node scripts/test-codeforces-source-service.cjs",
     "test:materials": "node scripts/test-material-library.cjs",
     "test:template-summary": "node scripts/test-template-summary-format.mjs",
+    "test:vscode-snippets": "node --test scripts/test-vscode-snippet-service.cjs",
+    "test:backup-retention": "node --test scripts/test-backup-retention.cjs",
+    "test:template-management": "node --test scripts/test-vscode-snippet-service.cjs scripts/test-template-file-service.cjs scripts/test-snippet-conversion.cjs scripts/test-template-category-config.cjs",
+    "qa:template-category-management": "node scripts/qa-template-category-management.cjs",
+    "qa:template-backup": "node scripts/qa-template-backup.cjs",
+    "qa:template-single-instance": "node scripts/qa-template-single-instance.cjs",
+    "qa:template-quit-save": "node scripts/qa-template-quit-save.cjs",
     "test:performance": "node scripts/test-performance.mjs"
   },
   "dependencies": {
+    "electron-updater": "6.8.9",
+    "jsonc-parser": "3.3.1",
     "katex": "0.16.22",
     "lucide-react": "^0.468.0",
     "react": "^19.0.0",
@@ -59,6 +94,7 @@
     "electron": "43.4.1",
     "electron-builder": "26.15.3",
     "playwright-core": "^1.62.1",
+    "prismjs": "1.30.0",
     "vite": "^6.0.5",
     "wait-on": "^8.0.1"
   },
@@ -69,6 +105,8 @@
     "files": [
       "dist/**/*",
       "electron/**/*",
+      "src/lib/training-session-model.mjs",
+      "src/lib/study-timer-model.mjs",
       "build/icon.*",
       "package.json"
     ],
@@ -78,14 +116,42 @@
     "win": {
       "icon": "build/icon.ico",
       "signExecutable": false,
+      "publish": {
+        "provider": "github",
+        "owner": "Binah-Dev",
+        "repo": "cf-compass",
+        "private": false,
+        "releaseType": "release"
+      },
       "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
         {
           "target": "portable",
           "arch": [
             "x64"
           ]
         }
-      ],
+      ]
+    },
+    "nsis": {
+      "include": "build/nsis-update.nsh",
+      "artifactName": "CF-Compass-${version}-Windows-${arch}-Setup.${ext}",
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": true,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "CF Compass",
+      "uninstallDisplayName": "CF Compass ${version}",
+      "deleteAppDataOnUninstall": false
+    },
+    "portable": {
       "artifactName": "CF-Compass-${version}-Windows-${arch}-portable.${ext}"
     },
     "linux": {
@@ -96,14 +162,22 @@
       "target": [
         {
           "target": "AppImage",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         },
         {
           "target": "deb",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         }
       ],
       "artifactName": "CF-Compass-${version}-Linux-${arch}.${ext}"
+    },
+    "appImage": {
+      "artifactName": "CF-Compass-${version}-${arch}.${ext}",
+      "executableArgs": []
     },
     "mac": {
       "icon": "build/icon.png",
@@ -113,7 +187,10 @@
       "target": [
         {
           "target": "dmg",
-          "arch": ["x64", "arm64"]
+          "arch": [
+            "x64",
+            "arm64"
+          ]
         }
       ],
       "artifactName": "CF-Compass-${version}-macOS-${arch}.${ext}"

@@ -44,7 +44,7 @@ export default function TopBar({
     <header className="topbar">
       <div className="page-heading">
         <h1>{title}</h1>
-        <p>{subtitle}</p>
+        <p>{isDemo && <span className="page-heading__demo"><span>演示模式</span> · </span>}{subtitle}</p>
       </div>
       <form
         className={`handle-form rating-tone-${ratingTone(rating)}`}
@@ -73,6 +73,7 @@ export default function TopBar({
         className="layout-button immersive-button"
         type="button"
         onClick={onToggleImmersive}
+        aria-label="沉浸大厅"
         title="暂时隐藏工作面板，只看记忆大厅"
       >
         <ScanLine size={15} />
@@ -83,10 +84,10 @@ export default function TopBar({
           className="layout-button"
           type="button"
           onClick={onOptimizeLayout}
-          title="恢复推荐布局"
+          title="恢复三个面板的预设位置和大小"
         >
           <LayoutDashboard size={15} />
-          <span>智能排列</span>
+          <span>智能复位</span>
         </button>
       ) : null}
       <button className="primary-button" type="button" onClick={onSync} disabled={syncing}>

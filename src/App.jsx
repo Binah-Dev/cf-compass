@@ -16,6 +16,9 @@ import ReviewStatsStrip from "./components/ReviewStatsStrip";
 import StatsStrip from "./components/StatsStrip";
 import Taxonomy from "./components/Taxonomy";
 import TitleBar from "./components/TitleBar";
+import RatingModeControl from "./components/RatingModeControl";
+import { selectRatingView } from "./lib/rating-view";
+import { getTrainingProfile, normalizeHandle } from "../electron/shared/training-profile.mjs";
 import TopBar from "./components/TopBar";
 import WorkbenchLayout from "./components/WorkbenchLayout";
 import WallpaperStage from "./components/WallpaperStage";
@@ -28,7 +31,8 @@ import {
   loadLocalWallpaperLibrary,
   updateCustomWallpaperMetadata,
 } from "./lib/appearance";
-import { addStudyPlanProblem, getStudyPlan, onStudyPlanChanged, openStudyPlanWindow, removeStudyPlanItem, reorderStudyPlan, setStudyPlanStatus } from "./lib/study-plan";
+import { addStudyPlanProblem, addStudyPlanTemplate, getStudyPlan, onStudyPlanChanged, openStudyPlanWindow, removeStudyPlanItem, reorderStudyPlan, setStudyPlanStatus } from "./lib/study-plan";
+import { openStudyTimerWindow } from "./lib/study-timer";
 import {
   loadFavorites,
   loadInitialData,
@@ -43,6 +47,7 @@ import {
   loadStudyData,
   openBackupFolder,
   saveProblemNote as saveProblemNoteData,
+  saveProblemLists,
   saveStudyData,
 } from "./lib/study";
 import {
@@ -63,6 +68,7 @@ const ReviewLibrary = lazy(() => import("./components/ReviewLibrary"));
 const StudyPlan = lazy(() => import("./components/StudyPlan"));
 const TemplateLibrary = lazy(() => import("./components/TemplateLibrary"));
 const TodayTraining = lazy(() => import("./components/TodayTraining"));
+const CustomTraining = lazy(() => import("./components/CustomTraining"));
 const TrainingAnalytics = lazy(() => import("./components/TrainingAnalytics"));
 
 const PAGE_SIZE = 14;
@@ -106,13 +112,14 @@ function applyRotatedWallpaper(settings, pageId, wallpapers) {
 }
 
 const pageMeta = {
+  "custom-training": ["自定义训练赛", "从题库、收藏或目标题单组题，限时训练并回看本场结果"],
   library: ["题库工作台", "筛选、追踪并完成下一道值得做的题"],
   today: ["今日训练", "复习该复习的，补强最值得补强的"],
   plan: ["计划题单", "把想刷的题排进清单，用完成轨迹推动下一步"],
   review: ["复习库", "回看刷过的题，让每次 AC 都留下轨迹"],
-  contests: ["赛事复盘", "有效参加的 Rated 比赛与表现分记录"],
+  contests: ["赛事复盘", "正式与虚拟参赛的独立复盘、时间线和补题进度"],
   "contest-center": ["赛事中心", "浏览全部 Codeforces 场次，找到最适合现在的下一场"],
-  templates: ["模板库", "自动整理本地算法模板，点击即达 VS Code"],
+  templates: ["模板库", "管理算法源码模板与 VS Code 代码模板"],
   analytics: ["训练分析", "用真实数据看见长期进步与下一步突破口"],
   data: ["数据中心", "可靠同步、迁移并保护你的训练记录"],
 };
@@ -142,12 +149,54 @@ function FeatureFallback() {
 
 export default function App() {
   const { locale, setLocale } = useI18n();
-  const [data, setData] = useState(null);
+  const [rawData, setData] = useState(null);
   const [studyData, setStudyData] = useState(null);
+  const [estimateError, setEstimateError] = useState('');
+  const [estimateReload, setEstimateReload] = useState(0);
+  const [combinedEstimate, setCombinedEstimate] = useState(null);
+  const combinedProfile = getTrainingProfile(rawData?.user, studyData || {});
+  const combinedEnabled = combinedProfile?.ratingMode === 'combined' || combinedProfile?.displayRatingMode === 'combined';
+  const data = useMemo(() => selectRatingView(rawData, studyData, null, combinedEstimate), [rawData, studyData, combinedEstimate]);
+  useEffect(() => {
+    let alive = true, timer;
+    setCombinedEstimate(null);
+    if (!combinedEnabled || !rawData?.handle || rawData.isDemo || !window.cfBridge?.getCombinedRating) return;
+    const receive = value => {
+      if (alive && normalizeHandle(value?.handle) === normalizeHandle(rawData.handle)) setCombinedEstimate(current => JSON.stringify(current) === JSON.stringify(value) ? current : value);
+    };
+    const unsubscribe = window.cfBridge.onCombinedRatingChanged?.(receive);
+    async function poll() {
+      try {
+        const value = await window.cfBridge.getCombinedRating();
+        if (alive && normalizeHandle(value?.handle) === normalizeHandle(rawData.handle)) setCombinedEstimate(current => JSON.stringify(current) === JSON.stringify(value) ? current : value);
+      } catch (error) {
+        if (alive) setCombinedEstimate(current => ({ ...current, handle: rawData.handle, discoveryError: error.message, status: 'partial' }));
+      }
+      if (alive) timer = setTimeout(poll, 15000);
+    }
+    void poll();
+    return () => { alive = false; clearTimeout(timer); unsubscribe?.(); };
+  }, [combinedEnabled, rawData?.handle, rawData?.syncedAt, rawData?.isDemo, estimateReload]);
   const [dataStatus, setDataStatus] = useState(null);
   const [handle, setHandle] = useState("tourist");
   const [favorites, setFavorites] = useState(() => new Set());
   const [planItems, setPlanItems] = useState([]);
+  const [templateCompletions, setTemplateCompletions] = useState({});
+  const [selectedProblemListId, setSelectedProblemListId] = useState("");
+  const applyPlanQueue = useCallback((queue) => {
+    setPlanItems(Array.isArray(queue?.items) ? queue.items : []);
+    setTemplateCompletions(queue?.templateCompletions || {});
+  }, []);
+
+  useEffect(() => {
+    const protectTemplateDrafts = (event) => {
+      if (!templateUnsavedRef.current.dirty) return;
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", protectTemplateDrafts);
+    return () => window.removeEventListener("beforeunload", protectTemplateDrafts);
+  }, []);
   const [selectedTag, setSelectedTag] = useState("all");
   const [ratingRange, setRatingRange] = useState(DEFAULT_RATING_RANGE);
   const [statusFilter, setStatusFilter] = useState("all");
@@ -159,9 +208,22 @@ export default function App() {
   const [activeNav, setActiveNav] = useState(() =>
     contestDiffMockEnabled() ? "contests" : "library",
   );
+  const [templateUnsavedInfo, setTemplateUnsavedInfo] = useState({ dirty: false, kind: "" });
+  const templateUnsavedRef = useRef({ dirty: false, kind: "" });
+  const [pendingTemplateNavigation, setPendingTemplateNavigation] = useState(null);
+  const reportTemplateUnsavedChanges = useCallback((dirty, message = "") => {
+    const info = {
+      dirty: Boolean(dirty),
+      kind: dirty && message === "题意有未保存修改" ? "summary" : dirty ? "manager" : "",
+    };
+    templateUnsavedRef.current = info;
+    setTemplateUnsavedInfo(info);
+  }, []);
   const [panelOrder, setPanelOrder] = useState(loadPanelOrder);
+  const [layoutResetVersion, setLayoutResetVersion] = useState(0);
   const [noteProblem, setNoteProblem] = useState(null);
   const [appearanceOpen, setAppearanceOpen] = useState(false);
+  const [appearancePreview, setAppearancePreview] = useState(null);
   const [immersive, setImmersive] = useState(false);
   const [customWallpaper, setCustomWallpaper] = useState(null);
   const [localWallpaperLibrary, setLocalWallpaperLibrary] = useState(() => ({
@@ -181,6 +243,7 @@ export default function App() {
   const syncingRef = useRef(false);
   const lastAutoAttemptRef = useRef(0);
   const studyDataRef = useRef(null);
+  const studySaveVersionRef = useRef(0);
   const deferredSearch = useDeferredValue(search.trim().toLowerCase());
   const deferredRatingRange = useDeferredValue(ratingRange);
   const showToast = useCallback((type, message) => setToast({ type, message }), []);
@@ -215,7 +278,7 @@ export default function App() {
       setData(initialData);
       setHandle(initialData.handle || initialData.user?.handle || "");
       setFavorites(new Set(initialFavorites));
-      setPlanItems(Array.isArray(initialPlan?.items) ? initialPlan.items : []);
+      applyPlanQueue(initialPlan);
       setStudyData(initialStudy);
       setLocale(initialStudy.settings?.language || "zh-CN");
       scheduleSecondaryData();
@@ -233,7 +296,7 @@ export default function App() {
 
   useEffect(() => {
     if (!window.cfBridge?.onStudyPlanChanged) return undefined;
-    return onStudyPlanChanged((queue) => setPlanItems(Array.isArray(queue?.items) ? queue.items : []));
+    return onStudyPlanChanged(applyPlanQueue);
   }, []);
 
   useEffect(() => {
@@ -359,6 +422,12 @@ export default function App() {
   ]);
 
   const problems = data?.problems || [];
+  const problemLists = studyData?.problemLists || [];
+  const selectedProblemList = problemLists.find((item) => item.id === selectedProblemListId);
+  const selectedProblemListKeys = useMemo(
+    () => selectedProblemList ? new Set(selectedProblemList.problemKeys) : null,
+    [selectedProblemList],
+  );
   const submissions = data?.submissions || [];
   const submissionMap = useMemo(() => buildSubmissionMap(submissions), [submissions]);
   const tagCounts = useMemo(() => buildTagCounts(problems), [problems]);
@@ -377,6 +446,7 @@ export default function App() {
     const result = [];
     for (const problem of problems) {
       const key = problemKey(problem);
+      if (selectedProblemListKeys && !selectedProblemListKeys.has(key)) continue;
       const stats = submissionMap.get(key);
       const solved = Boolean(stats?.accepted);
       const rating = problem.rating;
@@ -403,6 +473,7 @@ export default function App() {
     return result;
   }, [
     problems,
+    selectedProblemListKeys,
     selectedTag,
     deferredRatingRange,
     statusFilter,
@@ -469,10 +540,10 @@ export default function App() {
     });
   }
 
-  async function addProblemToPlan(key) {
+  async function addProblemToPlan(key, type = "codeforces") {
     try {
-      const result = await addStudyPlanProblem(key);
-      setPlanItems(Array.isArray(result?.items) ? result.items : []);
+      const result = await (type === "template" ? addStudyPlanTemplate(key) : addStudyPlanProblem(key));
+      applyPlanQueue(result);
       setToast({
         type: result?.added || result?.revived ? "success" : "info",
         message: result?.revived
@@ -492,8 +563,9 @@ export default function App() {
     try {
       const nextStatus = item.status === "done" ? "pending" : "done";
       const result = await setStudyPlanStatus(item.id, nextStatus);
-      setPlanItems(Array.isArray(result?.items) ? result.items : []);
-      setToast({ type: "success", message: nextStatus === "done" ? `已完成 ${item.problemKey}` : `已恢复 ${item.problemKey}` });
+      applyPlanQueue(result);
+      const label = item.type === "template" ? item.name : item.problemKey;
+      setToast({ type: "success", message: nextStatus === "done" ? `已完成 ${label}` : `已恢复 ${label}` });
       return result;
     } catch (error) {
       setToast({ type: "error", message: error.message || "更新计划状态失败" });
@@ -504,8 +576,8 @@ export default function App() {
   async function removePlanItem(item) {
     try {
       const result = await removeStudyPlanItem(item.id);
-      setPlanItems(Array.isArray(result?.items) ? result.items : []);
-      setToast({ type: "success", message: `已从计划题单删除 ${item.problemKey}` });
+      applyPlanQueue(result);
+      setToast({ type: "success", message: `已从计划题单删除 ${item.type === "template" ? item.name : item.problemKey}` });
       return result;
     } catch (error) {
       setToast({ type: "error", message: error.message || "删除计划题失败" });
@@ -516,7 +588,7 @@ export default function App() {
   async function reorderPlanItems(itemIds) {
     try {
       const result = await reorderStudyPlan(itemIds);
-      setPlanItems(Array.isArray(result?.items) ? result.items : []);
+      applyPlanQueue(result);
       return result;
     } catch (error) {
       setToast({ type: "error", message: error.message || "计划题单排序失败" });
@@ -526,6 +598,14 @@ export default function App() {
 
   function navigate(target) {
     const nextTarget = target === "favorites" || target === "agent" ? "library" : target;
+    if (
+      activeNav === "templates" &&
+      nextTarget !== "templates" &&
+      templateUnsavedRef.current.dirty
+    ) {
+      setPendingTemplateNavigation(nextTarget);
+      return;
+    }
     const appearanceSettings = studyData?.settings;
     if (
       appearanceSettings?.randomWallpaperOnPageChange &&
@@ -544,24 +624,48 @@ export default function App() {
     }
   }
 
+  function discardTemplateNavigation() {
+    const target = pendingTemplateNavigation;
+    if (!target) return;
+    templateUnsavedRef.current = { dirty: false, kind: "" };
+    setTemplateUnsavedInfo({ dirty: false, kind: "" });
+    setPendingTemplateNavigation(null);
+    navigate(target);
+  }
+
   async function persistStudy(next, message) {
+    const version = ++studySaveVersionRef.current;
     setStudyData(next);
     try {
       const saved = await saveStudyData(next);
-      setStudyData(saved);
+      if (version === studySaveVersionRef.current) setStudyData(saved);
       if (message) setToast({ type: "success", message });
       if (activeNav === "data") await refreshStatus().catch(() => undefined);
+      return saved;
     } catch (error) {
+      // Do not leave an optimistic queue entry visible as if it was saved.
+      const restored = await loadStudyData().catch(() => null);
+      if (restored && version === studySaveVersionRef.current) setStudyData(restored);
       setToast({ type: "error", message: error.message || "学习记录保存失败" });
+      return null;
+    }
+  }
+
+  async function persistProblemLists(lists) {
+    try {
+      const saved = await saveProblemLists(lists);
+      setStudyData(saved);
+      return saved;
+    } catch (error) {
+      showToast("error", error.message || "题单保存失败，请重试");
+      return null;
     }
   }
 
   function previewAppearance(patch) {
     if (patch.language) setLocale(patch.language);
-    setStudyData((current) => ({
-      ...current,
-      settings: { ...current.settings, ...patch },
-    }));
+    // Preview must not leak into background sync or unrelated study saves.
+    setAppearancePreview((current) => ({ ...current, ...patch }));
   }
 
   function saveAppearance(settings) {
@@ -617,7 +721,7 @@ export default function App() {
 
   async function handleExport() {
     try {
-      const result = await exportAllData(data, favorites, studyData);
+      const result = await exportAllData(rawData, favorites, studyData);
       if (!result?.canceled) {
         setToast({ type: "success", message: result.path ? `备份已导出到 ${result.path}` : "备份已导出" });
         await refreshStatus().catch(() => undefined);
@@ -634,7 +738,7 @@ export default function App() {
       setData(result.cache);
       setHandle(result.cache.handle || result.cache.user?.handle || "");
       setFavorites(new Set(result.favorites));
-      setPlanItems(Array.isArray(result.studyPlan?.items) ? result.studyPlan.items : []);
+      applyPlanQueue(result.studyPlan);
       setStudyData(result.study);
       setLocale(result.study.settings?.language || "zh-CN");
       await refreshStatus().catch(() => undefined);
@@ -644,13 +748,9 @@ export default function App() {
     }
   }
 
-  function changePanelOrder(nextOrder) {
-    setPanelOrder(nextOrder);
-    setToast({ type: "success", message: "布局已调整并自动保存" });
-  }
-
   function optimizePanelLayout() {
     setPanelOrder([...DEFAULT_PANEL_ORDER]);
+    setLayoutResetVersion((value) => value + 1);
     setToast({ type: "success", message: "已恢复推荐布局" });
   }
 
@@ -669,7 +769,7 @@ export default function App() {
   const plannedKeys = new Set(planItems.map((item) => item.problemKey));
   const hasGlobalStats = isWorkbench || isReviewLibrary;
   const [title, subtitle] = pageMeta[activeNav] || pageMeta.library;
-  const appearance = studyData.settings;
+  const appearance = { ...studyData.settings, ...appearancePreview };
   const activeWallpaperId = appearance.usePageWallpapers
     ? appearance.pageWallpapers?.[activeNav] || appearance.wallpaperId
     : appearance.wallpaperId;
@@ -680,6 +780,9 @@ export default function App() {
     ? appearance.wallpaperFit
     : "smart";
   const appStyle = {
+    "--titlebar-color": /^#[0-9a-f]{6}$/i.test(appearance.titlebarColor || "") ? appearance.titlebarColor : undefined,
+    "--titlebar-text": /^#[0-9a-f]{6}$/i.test(appearance.titlebarColor || "") &&
+      (0.299 * parseInt(appearance.titlebarColor.slice(1, 3), 16) + 0.587 * parseInt(appearance.titlebarColor.slice(3, 5), 16) + 0.114 * parseInt(appearance.titlebarColor.slice(5, 7), 16)) > 150 ? '#142231' : '#eef6ff',
     "--wallpaper-opacity": (appearance.wallpaperOpacity ?? 92) / 100,
     "--wallpaper-backdrop-opacity": ((appearance.wallpaperOpacity ?? 92) / 100) * 0.9,
     "--wallpaper-blur": `${Math.max(0, (100 - (appearance.wallpaperClarity ?? 100)) * 0.14)}px`,
@@ -687,6 +790,9 @@ export default function App() {
     "--wallpaper-scale": (appearance.wallpaperScale ?? 100) / 100,
     "--wallpaper-position": appearance.wallpaperPosition || "center center",
     "--panel-opacity": (appearance.panelOpacity ?? 72) / 100,
+    "--panel-blur": `${appearance.panelBlur ?? 12}px`,
+    "--panel-shadow": (appearance.panelShadow ?? 30) / 100,
+    "--wallpaper-shade": (appearance.wallpaperShade ?? 15) / 100,
   };
   const handleWallpaperError = (event) => {
     const previewUrl = activeWallpaper?.previewUrl;
@@ -739,7 +845,7 @@ export default function App() {
           {isReviewLibrary ? (
           <ReviewStatsStrip overview={overview} latestAcceptedAt={recentActivity[0]?.timestamp} />
         ) : isWorkbench ? (
-          <StatsStrip overview={overview} />
+          <StatsStrip overview={overview} isDemo={data.isDemo} />
         ) : null}
 
         {isReviewLibrary ? (
@@ -764,15 +870,27 @@ export default function App() {
             plannedKeys={plannedKeys}
             onAddToPlan={addProblemToPlan}
           />
+        ) : activeNav === "custom-training" ? (
+          <CustomTraining
+            data={rawData}
+            submissionMap={submissionMap}
+            favorites={favorites}
+            planItems={planItems}
+            onOpenNote={setNoteProblem}
+            onAddToPlan={addProblemToPlan}
+            onToast={showToast}
+          />
         ) : activeNav === "plan" ? (
           <StudyPlan
             items={planItems}
+            templateCompletions={templateCompletions}
             onToggleStatus={togglePlanItem}
             onRemove={removePlanItem}
             onReorder={reorderPlanItems}
             onOpenNote={setNoteProblem}
             onOpenLibrary={() => navigate("library")}
             onOpenWindow={() => openStudyPlanWindow().catch((error) => setToast({ type: "error", message: error.message || "待做题单窗口打开失败" }))}
+            onOpenTimerWindow={() => openStudyTimerWindow().catch((error) => setToast({ type: "error", message: error.message || "计时表窗口打开失败" }))}
           />
         ) : activeNav === "contests" ? (
           <ContestReplayPage
@@ -797,7 +915,13 @@ export default function App() {
             onOpenNote={setNoteProblem}
           />
         ) : activeNav === "templates" ? (
-          <TemplateLibrary onToast={showToast} />
+          <TemplateLibrary
+            onToast={showToast}
+            templatePlanItems={planItems.filter((item) => item.type === "template")}
+            templateCompletions={templateCompletions}
+            onAddToPlan={(filePath) => addProblemToPlan(filePath, "template")}
+            onUnsavedChangesChange={reportTemplateUnsavedChanges}
+          />
         ) : activeNav === "analytics" ? (
           <TrainingAnalytics data={data} />
         ) : activeNav === "data" ? (
@@ -820,7 +944,7 @@ export default function App() {
         ) : (
           <WorkbenchLayout
             order={panelOrder}
-            onOrderChange={changePanelOrder}
+            resetVersion={layoutResetVersion}
             panels={{
               taxonomy: (
                 <Taxonomy
@@ -833,6 +957,17 @@ export default function App() {
               problems: (
                 <ProblemWorkspace
                   problems={visibleProblems}
+                  problemLists={problemLists}
+                  selectedProblemListId={selectedProblemList?.id || ""}
+                  onSelectProblemList={(id) => {
+                    setSelectedProblemListId(id);
+                    setSelectedTag("all");
+                    setSearch("");
+                    setStatusFilter("all");
+                    setRatingRange(DEFAULT_RATING_RANGE);
+                    setPage(1);
+                  }}
+                  onProblemListsChange={persistProblemLists}
                   totalFiltered={filteredProblems.length}
                   submissionMap={submissionMap}
                   favorites={favorites}
@@ -841,7 +976,7 @@ export default function App() {
                   onAddToPlan={addProblemToPlan}
                   onOpenNote={setNoteProblem}
                   search={search}
-                  onSearchChange={(value) => resetPage(() => setSearch(value))}
+                  onSearchChange={(value) => { setSearch(value); setPage(1); }}
                   ratingRange={ratingRange}
                   onRatingRangeChange={(value) => {
                     setRatingRange(value);
@@ -854,7 +989,7 @@ export default function App() {
                   page={safePage}
                   totalPages={totalPages}
                   onPageChange={setPage}
-                   selectedTagLabel={selectedTag === "all" ? "所有题目" : displayTag(selectedTag)}
+                   selectedTagLabel={selectedProblemList?.name || (selectedTag === "all" ? "所有题目" : displayTag(selectedTag))}
                    showTags={studyData.settings.showProblemTags !== false}
                    onToggleTags={() =>
                      persistStudy(
@@ -874,6 +1009,16 @@ export default function App() {
               ),
               progress: (
                 <ProgressPanel
+                  ratingControl={<RatingModeControl
+                    mode={getTrainingProfile(rawData.user, studyData).displayRatingMode}
+                    officialRating={rawData.user?.rating} estimate={combinedEstimate} error={combinedEstimate?.discoveryError || estimateError}
+                    onChange={async mode => {
+                      const account = normalizeHandle(rawData.handle || rawData.user?.handle);
+                      await persistStudy({ ...studyData, plan:null, trainingProfiles:{ ...studyData.trainingProfiles,
+                        [account]:{...getTrainingProfile(rawData.user,studyData),displayRatingMode:mode} } });
+                    }}
+                    onRetry={async () => { try { setEstimateError(''); await window.cfBridge?.getCombinedRating(true); setEstimateReload(n=>n+1); } catch { setEstimateError('估分重试失败 / Retry failed'); } }}
+                  />}
                   user={data.user}
                   ratingStanding={data.ratingStanding}
                    overview={overview}
@@ -914,9 +1059,34 @@ export default function App() {
             onChooseCustom={handleChooseCustomWallpaper}
             onClearCustom={handleClearCustomWallpaper}
             activePage={activeNav}
-            onClose={() => setAppearanceOpen(false)}
+            onClose={() => { setAppearanceOpen(false); setAppearancePreview(null); }}
           />
         </Suspense>
+      ) : null}
+      {pendingTemplateNavigation ? (
+        <div className="template-summary-backdrop" role="presentation">
+          <section
+            className="template-summary-dialog"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="template-route-warning"
+          >
+            <header className="template-summary-dialog__header">
+              <div>
+                <span>模板库</span>
+                <h2 id="template-route-warning">{templateUnsavedInfo.kind === "summary" ? "题意有未保存修改" : "模板有未保存修改"}</h2>
+                <p>切换页面会丢弃当前草稿。</p>
+              </div>
+            </header>
+            <footer className="template-summary-dialog__footer">
+              <span>请先保存或继续编辑</span>
+              <div>
+                <button type="button" className="ghost-button" onClick={() => setPendingTemplateNavigation(null)}>继续编辑</button>
+                <button type="button" className="template-manager__danger-button" onClick={discardTemplateNavigation}>离开并丢弃</button>
+              </div>
+            </footer>
+          </section>
+        </div>
       ) : null}
       {immersive ? (
         <button

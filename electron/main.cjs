@@ -1,3 +1,27 @@
+const { estimateVirtualReference } = require("./services/virtual-reference.cjs");
+const { cachedVirtualRating: buildVirtualRating } = require("./services/virtual-rating.cjs");
+const { createCombinedRatingService } = require("./services/combined-rating-service.cjs");
+let combinedRatingService;
+function getCombinedRatingService() {
+  if (!combinedRatingService) combinedRatingService = createCombinedRatingService({
+    fetchJson: fetchCodeforces,
+    loadContext: async () => ({ cache: await readJson('cache.json', {}), replay: await readJson('contest-replay.json', {}), center: await readJson('contest-center.json', {}) }),
+    mergeReplay: mergeContestReplayHistory,
+    readStore: () => readJson('combined-rating.json', {}),
+    writeStore: value => writeJson('combined-rating.json', value),
+    onChanged: value => {
+      for (const window of BrowserWindow.getAllWindows()) {
+        if (!window.isDestroyed()) window.webContents.send('rating:combined-changed', value);
+      }
+    },
+  });
+  return combinedRatingService;
+}
+const { loadVirtualSubmissions } = require("./services/virtual-score.cjs");
+const { publicStandingsEndpoint, recoverStandingsFailure } = require("./services/codeforces-standings.cjs");
+const { writeAtomicJson, flushAtomicJsonWrites } = require("./services/atomic-json.cjs");
+const { listBackupFiles, pruneAutomaticBackups } = require("./services/backup-retention.cjs");
+const { replayKey, findReplayEntry, summarizeProblem, enrichSession, mergeSessions } = require("./services/contest-session.cjs");
 const {
   app,
   BrowserWindow,
@@ -6,6 +30,8 @@ const {
   net,
   nativeImage,
   nativeTheme,
+  Notification,
+  powerMonitor,
   protocol,
   safeStorage,
   session,
@@ -13,14 +39,83 @@ const {
 } = require("electron");
 const fs = require("node:fs/promises");
 const path = require("node:path");
+const { randomUUID } = require("node:crypto");
 const { pathToFileURL } = require("node:url");
 const { createWallpaperService } = require("./services/wallpaper-service.cjs");
 const {
   createMaterialLibraryService,
   safeMaterialRelativePath,
 } = require("./services/material-library-service.cjs");
-const { createStudyPlanService, sanitizeStudyPlan } = require("./services/study-plan-service.cjs");
+const { createStudyPlanService, sanitizeStudyPlan, templateKey } = require("./services/study-plan-service.cjs");
+const { createStudyTimerService } = require("./services/study-timer-service.cjs");
+const { createStudyTimerAudioService } = require("./services/study-timer-audio-service.cjs");
+const { createCustomTrainingService } = require("./services/custom-training-service.cjs");
+const { createAppUpdateService, detectUpdateEligibility } = require("./services/app-update-service.cjs");
+const {
+  deleteCustomTemplateCategoryConfig,
+  normalizeCustomTemplateCategories,
+  normalizeCustomTemplateCategoryInput,
+  normalizeTemplateCategoryOverrides,
+  updateCustomTemplateCategoryConfig,
+} = require("./services/template-category-config.cjs");
+const {
+  createSnippetInDirectory,
+  deleteSnippetInDirectory,
+  readSnippetInDirectory,
+  scanSnippetDirectory,
+  updateSnippetInDirectory,
+} = require("./services/vscode-snippet-service.cjs");
+const {
+  algorithmFileStamp,
+  createAlgorithmTemplate,
+  deleteAlgorithmTemplate,
+  recoverStagedTemplateDeletes,
+  readAlgorithmTemplate,
+  resolveAlgorithmTemplatePath,
+  updateAlgorithmTemplate,
+} = require("./services/template-file-service.cjs");
+const { escapeSnippetBody, expandSnippetBody } = require("./services/snippet-conversion.cjs");
+let appUpdateService;
+let trainingInstallQueue = Promise.resolve();
+let studyMutationQueue = Promise.resolve();
+let templateMutationQueue = Promise.resolve();
+function withStudyMutationLock(action) {
+  const task = studyMutationQueue.then(action);
+  studyMutationQueue = task.catch(() => undefined);
+  return task;
+}
+function withTrainingInstallLock(action) {
+  const task = trainingInstallQueue.then(action);
+  trainingInstallQueue = task.catch(() => undefined);
+  return task;
+}
+function withTemplateMutation(action) {
+  if (studyTimerQuitting) throw new Error("应用正在关闭，无法开始新的模板操作");
+  const task = templateMutationQueue.then(action);
+  templateMutationQueue = task.catch(() => undefined);
+  return task;
+}
+let customTrainingService;
+let sanitizeTrainingStore;
+function getCustomTrainingService() {
+  if (!customTrainingService) customTrainingService = createCustomTrainingService({
+    readStore: () => readJson("custom-training.json", { version: 1, sessions: [] }),
+    writeStore: async (value) => {
+      await writeJson("custom-training.json", value);
+      scheduleAutomaticBackup("custom-training-update");
+    },
+    loadContext: async () => {
+      const [cache, plan] = await Promise.all([
+        readJson("cache.json", {}), getStudyPlanService().getQueue(),
+      ]);
+      return { ...cache, problems: [...plan.items, ...(cache.problems || [])] };
+    },
+    fetchJson: fetchCodeforces,
+  });
+  return customTrainingService;
+}
 const { createAiService, normalizeAiReview } = require("./services/ai-service.cjs");
+const { sanitizeReviewEvidence } = require("./services/ai-review-storage.cjs");
 const { buildDemoAiData } = require("./services/ai-demo-data.cjs");
 const { createCodeforcesSourceService } = require("./services/codeforces-source-service.cjs");
 
@@ -30,6 +125,10 @@ protocol.registerSchemesAsPrivileged([
   {
     scheme: "cf-material",
     privileges: { standard: true, secure: true, supportFetchAPI: true },
+  },
+  {
+    scheme: "cf-timer-audio",
+    privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true },
   },
 ]);
 
@@ -41,7 +140,7 @@ const API_MIN_INTERVAL_MS = 2100;
 const SUBMISSION_PAGE_SIZE = 1000;
 const MAX_SUBMISSIONS = 100000;
 const RATING_STANDING_CACHE_MS = 6 * 60 * 60 * 1000;
-const CONTEST_REPLAY_VERSION = 2;
+const CONTEST_REPLAY_VERSION = 4;
 const CONTEST_AUTO_RETRY_LIMIT = 2;
 const CONTEST_CENTER_VERSION = 1;
 const CONTEST_CENTER_CACHE_MS = 30 * 60 * 1000;
@@ -77,6 +176,9 @@ const DEFAULT_SETTINGS = {
   wallpaperVideoPlaybackRate: 100,
   pauseWallpaperWhenUnfocused: true,
   panelOpacity: 72,
+  panelBlur: 12,
+  panelShadow: 30,
+  wallpaperShade: 15,
   wallpaperFavorites: [],
   wallpaperLocked: true,
   randomWallpaperOnPageChange: false,
@@ -116,6 +218,18 @@ function createFirstLaunchStudyData() {
 
 let mainWindow;
 let studyPlanWindow;
+let studyTimerWindow;
+let studyTimerAudioWindow;
+let studyTimerService;
+let studyTimerAudioService;
+let studyTimerInterval;
+let studyTimerAudioGeneration = 0;
+let studyTimerAudioCommand = null;
+let studyTimerAudioPlaying = false;
+let studyTimerAudioError = "";
+let studyTimerQuitting = false;
+let studyTimerQuitFlushed = false;
+let studyTimerQuitFlush;
 let apiQueue = Promise.resolve();
 let lastApiCallAt = 0;
 let carrotModulePromise;
@@ -123,6 +237,18 @@ const contestCalculationTasks = new Map();
 let contestAutoCalculationPromise = null;
 let automaticBackupTimer = null;
 let templateLibraryCache = null;
+let templateLibraryScanVersion = 0;
+const hasSingleInstanceLock = app.requestSingleInstanceLock();
+if (!hasSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  });
+}
 let studyPlanService = null;
 
 const TEMPLATE_SOURCE_EXTENSIONS = new Set([
@@ -161,7 +287,6 @@ const TEMPLATE_CATEGORIES = [
   { id: "constructive", label: "构造算法", tone: "amber" },
   { id: "randomized", label: "随机化算法", tone: "pink" },
   { id: "offline", label: "离线算法", tone: "orange" },
-  { id: "misc", label: "专题与其他", tone: "slate" },
   { id: "unclassified", label: "待整理", tone: "muted" },
 ];
 const TEMPLATE_CATEGORY_IDS = new Set(TEMPLATE_CATEGORIES.map((item) => item.id));
@@ -318,6 +443,7 @@ async function writeJsonPath(target, value, { pretty = true } = {}) {
 }
 
 async function writeJson(filename, value, options) {
+  if (["study.json", "study-plan.json", "contest-replay.json", "custom-training.json", "update-settings.json", "study-timer.json", "study-timer-audio.json"].includes(filename)) return writeAtomicJson(dataPath(filename), value, options);
   await writeJsonPath(dataPath(filename), value, options);
 }
 
@@ -326,6 +452,10 @@ function getStudyPlanService() {
     studyPlanService = createStudyPlanService({
       readJson,
       writeJson,
+      getTemplate: async (filePath) => {
+        const library = await scanTemplateLibrary(false);
+        return library.items.find((item) => path.relative(item.filePath, filePath) === "");
+      },
       onChanged: () => {
         scheduleAutomaticBackup("plan-update");
         void broadcastStudyPlan();
@@ -375,6 +505,44 @@ function defaultTemplateRoot() {
   return path.join(app.getPath("desktop"), "OJ", "Template Library");
 }
 
+function defaultVsCodeSnippetRoot() {
+  return path.join(app.getPath("appData"), "Code", "User", "snippets");
+}
+
+async function getVsCodeSnippetRoot() {
+  const saved = await readJson("vscode-snippet-library.json", {});
+  return typeof saved?.root === "string" && path.isAbsolute(saved.root)
+    ? path.resolve(saved.root)
+    : defaultVsCodeSnippetRoot();
+}
+
+async function getVsCodeSnippetLibrary() {
+  const root = await getVsCodeSnippetRoot();
+  try {
+    return await scanSnippetDirectory(root);
+  } catch (error) {
+    if (error?.code === "ENOENT") {
+      return { root, exists: false, snippets: [], fileCount: 0, total: 0, errors: [], truncated: false };
+    }
+    throw error;
+  }
+}
+
+async function chooseVsCodeSnippetRoot() {
+  const root = await getVsCodeSnippetRoot();
+  const english = (await readUiLanguage()) === "en-US";
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: english ? "Choose VS Code Template Folder" : "选择 VS Code 模板目录",
+    defaultPath: root,
+    properties: ["openDirectory"],
+  });
+  if (result.canceled || !result.filePaths[0]) return { canceled: true };
+
+  const library = await scanSnippetDirectory(result.filePaths[0]);
+  await writeJson("vscode-snippet-library.json", { root: library.root });
+  return { canceled: false, library };
+}
+
 async function readTemplateConfig() {
   let saved = await readJsonPath(templateConfigPath(), null);
   if (!saved || typeof saved !== "object") {
@@ -389,12 +557,14 @@ async function readTemplateConfig() {
   const profile = profiles[templateRootKey(root)];
   return {
     root,
-    overrides:
+    customCategories: normalizeCustomTemplateCategories(
+      profile ? profile.customCategories : saved?.customCategories,
+    ),
+    overrides: normalizeTemplateCategoryOverrides(
       profile?.overrides && typeof profile.overrides === "object"
-        ? { ...profile.overrides }
-        : saved?.overrides && typeof saved.overrides === "object"
-          ? { ...saved.overrides }
-        : {},
+        ? profile.overrides
+        : saved?.overrides,
+    ),
     summaries:
       profile?.summaries && typeof profile.summaries === "object"
         ? { ...profile.summaries }
@@ -407,9 +577,14 @@ async function readTemplateConfig() {
 
 async function saveTemplateConfig(config) {
   const root = path.resolve(config.root);
+  const customCategories = normalizeCustomTemplateCategories(config.customCategories);
+  const categoryIds = new Set([
+    ...TEMPLATE_CATEGORY_IDS,
+    ...customCategories.map((category) => category.id),
+  ]);
   const overrides = Object.fromEntries(
-    Object.entries(config.overrides || {})
-      .filter(([, category]) => TEMPLATE_CATEGORY_IDS.has(category))
+    Object.entries(normalizeTemplateCategoryOverrides(config.overrides))
+      .filter(([, category]) => categoryIds.has(category))
       .slice(0, 5000),
   );
   const summaries = Object.fromEntries(
@@ -422,12 +597,13 @@ async function saveTemplateConfig(config) {
       .slice(0, 5000),
   );
   const profiles = { ...(config.profiles || {}) };
-  profiles[templateRootKey(root)] = { root, overrides, summaries };
+  profiles[templateRootKey(root)] = { root, overrides, summaries, customCategories };
   const safe = {
     root,
     overrides,
     summaries,
-    profiles: Object.fromEntries(Object.entries(profiles).slice(-20)),
+    customCategories,
+    profiles,
     updatedAt: new Date().toISOString(),
   };
   const target = templateConfigPath();
@@ -438,6 +614,7 @@ async function saveTemplateConfig(config) {
     await fs.unlink(temporary).catch(() => undefined);
   });
   await fs.copyFile(target, templateConfigBackupPath());
+  scheduleAutomaticBackup("template-settings-update");
   return safe;
 }
 
@@ -462,8 +639,12 @@ async function readFilePrefix(filePath, size, maximum = 192 * 1024) {
   }
 }
 
-function classifyTemplate(filename, content, manualCategory) {
-  if (TEMPLATE_CATEGORY_IDS.has(manualCategory)) {
+function classifyTemplate(filename, content, manualCategory, customCategories = []) {
+  const validCategoryIds = new Set([
+    ...TEMPLATE_CATEGORY_IDS,
+    ...customCategories.map((category) => category.id),
+  ]);
+  if (validCategoryIds.has(manualCategory)) {
     return {
       categoryId: manualCategory,
       source: "manual",
@@ -538,11 +719,12 @@ function templateLanguage(extension) {
 
 async function collectTemplateFiles(root, limit = 2000) {
   const results = [];
+  let truncated = false;
   async function walk(directory) {
-    if (results.length >= limit) return;
+    if (truncated) return;
     const entries = await fs.readdir(directory, { withFileTypes: true });
     for (const entry of entries) {
-      if (results.length >= limit) return;
+      if (truncated) return;
       if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
       const target = path.join(directory, entry.name);
       if (entry.isDirectory()) {
@@ -551,34 +733,41 @@ async function collectTemplateFiles(root, limit = 2000) {
       }
       const extension = path.extname(entry.name).toLowerCase();
       if (entry.isFile() && TEMPLATE_SOURCE_EXTENSIONS.has(extension)) {
+        if (results.length >= limit) {
+          truncated = true;
+          return;
+        }
         results.push(target);
       }
     }
   }
   await walk(root);
-  return results;
+  return { filePaths: results, truncated };
 }
 
-async function scanTemplateLibrary(force = false) {
-  const config = await readTemplateConfig();
-  if (!force && templateLibraryCache?.root === config.root) return templateLibraryCache;
+function emptyTemplateLibrary(config) {
+  return {
+    root: config.root,
+    exists: false,
+    scannedAt: new Date().toISOString(),
+    categories: [...TEMPLATE_CATEGORIES, ...config.customCategories],
+    items: [],
+    truncated: false,
+    summary: { total: 0, classified: 0, manual: 0, summarized: 0, languages: 0 },
+  };
+}
 
+async function scanTemplateLibraryConfig(config) {
   let rootStats;
   try {
     rootStats = await fs.stat(config.root);
-  } catch {
-    return {
-      root: config.root,
-      exists: false,
-      scannedAt: new Date().toISOString(),
-      categories: TEMPLATE_CATEGORIES,
-      items: [],
-      summary: { total: 0, classified: 0, manual: 0, summarized: 0, languages: 0 },
-    };
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+    return emptyTemplateLibrary(config);
   }
   if (!rootStats.isDirectory()) throw new Error("模板库路径不是文件夹");
 
-  const filePaths = await collectTemplateFiles(config.root);
+  const { filePaths, truncated } = await collectTemplateFiles(config.root);
   const items = await Promise.all(
     filePaths.map(async (filePath) => {
       const stats = await fs.stat(filePath);
@@ -590,9 +779,11 @@ async function scanTemplateLibrary(force = false) {
         path.basename(filename, extension),
         content,
         config.overrides[relativePath],
+        config.customCategories,
       );
       return {
         id: Buffer.from(relativePath).toString("base64url"),
+        planKey: templateKey(filePath),
         filename,
         title: path.basename(filename, extension),
         relativePath,
@@ -601,6 +792,7 @@ async function scanTemplateLibrary(force = false) {
         language: templateLanguage(extension),
         size: stats.size,
         modifiedAt: stats.mtime.toISOString(),
+        fileStamp: algorithmFileStamp(stats),
         summary: String(config.summaries[relativePath] || "").slice(0, TEMPLATE_SUMMARY_MAX_LENGTH),
         ...classification,
       };
@@ -611,8 +803,9 @@ async function scanTemplateLibrary(force = false) {
     root: config.root,
     exists: true,
     scannedAt: new Date().toISOString(),
-    categories: TEMPLATE_CATEGORIES,
+    categories: [...TEMPLATE_CATEGORIES, ...config.customCategories],
     items,
+    truncated,
     summary: {
       total: items.length,
       classified: items.filter((item) => item.categoryId !== "unclassified").length,
@@ -621,7 +814,22 @@ async function scanTemplateLibrary(force = false) {
       languages: new Set(items.map((item) => item.language)).size,
     },
   };
-  templateLibraryCache = library;
+  return library;
+}
+
+async function scanTemplateLibrary(force = false) {
+  const config = await readTemplateConfig();
+  if (!force && templateLibraryCache?.root === config.root) return templateLibraryCache;
+
+  const scanVersion = ++templateLibraryScanVersion;
+  const library = await scanTemplateLibraryConfig(config);
+  const currentConfig = await readTemplateConfig();
+  if (
+    scanVersion === templateLibraryScanVersion &&
+    templateRootKey(currentConfig.root) === templateRootKey(config.root)
+  ) {
+    templateLibraryCache = library;
+  }
   return library;
 }
 
@@ -637,36 +845,117 @@ async function chooseTemplateRoot() {
   const nextRoot = path.resolve(result.filePaths[0]);
   const savedProfile = config.profiles?.[templateRootKey(nextRoot)];
   const sameRoot = templateRootKey(nextRoot) === templateRootKey(config.root);
-  await saveTemplateConfig({
+  const profiles = { ...config.profiles };
+  delete profiles[templateRootKey(config.root)];
+  profiles[templateRootKey(config.root)] = {
+    root: config.root,
+    overrides: config.overrides,
+    summaries: config.summaries,
+    customCategories: config.customCategories,
+  };
+  const nextConfig = {
     root: nextRoot,
     overrides: sameRoot ? config.overrides : savedProfile?.overrides || {},
     summaries: sameRoot ? config.summaries : savedProfile?.summaries || {},
-    profiles: config.profiles,
-  });
-  templateLibraryCache = null;
-  return { canceled: false, library: await scanTemplateLibrary(true) };
+    customCategories: sameRoot ? config.customCategories : savedProfile?.customCategories || [],
+    profiles,
+  };
+  const library = await scanTemplateLibraryConfig(nextConfig);
+  await saveTemplateConfig(nextConfig);
+  templateLibraryScanVersion += 1;
+  templateLibraryCache = library;
+  return { canceled: false, library };
 }
 
-async function setTemplateCategory(relativePathValue, categoryId) {
-  if (!TEMPLATE_CATEGORY_IDS.has(categoryId)) throw new Error("无效的模板分类");
+async function commitTemplateConfigWithScan(config) {
+  const library = await scanTemplateLibraryConfig(config);
+  await saveTemplateConfig(config);
+  templateLibraryScanVersion += 1;
+  templateLibraryCache = library;
+  return library;
+}
+
+async function setTemplateCategory(relativePathValue, categoryId, expectedRoot) {
   const config = await readTemplateConfig();
+  assertTemplateRoot(expectedRoot, config.root, "算法源码目录");
+  const validCategoryIds = new Set([
+    ...TEMPLATE_CATEGORY_IDS,
+    ...config.customCategories.map((category) => category.id),
+  ]);
+  if (!validCategoryIds.has(categoryId)) throw new Error("无效的模板分类");
   const relativePath = normalizeRelativePath(relativePathValue);
   const target = path.resolve(config.root, relativePath);
   if (!isPathWithin(config.root, target)) throw new Error("模板路径不安全");
   config.overrides[relativePath] = categoryId;
-  await saveTemplateConfig(config);
-  templateLibraryCache = null;
-  return scanTemplateLibrary(true);
+  return commitTemplateConfigWithScan(config);
 }
 
-async function setTemplateSummary(relativePathValue, summaryValue) {
+async function createCustomTemplateCategory(input) {
+  const { label, description } = normalizeCustomTemplateCategoryInput(input);
   const config = await readTemplateConfig();
+  const existingNames = [
+    ...TEMPLATE_CATEGORIES.map((category) => category.label),
+    ...config.customCategories.map((category) => category.label),
+  ];
+  if (existingNames.some((name) => name.toLocaleLowerCase("zh-CN") === label.toLocaleLowerCase("zh-CN"))) {
+    throw new Error("已存在同名的自定义模板库");
+  }
+  if (config.customCategories.length >= 50) throw new Error("自定义模板库最多创建 50 个");
+  const category = {
+    id: `custom-${randomUUID()}`,
+    label,
+    description,
+    tone: "sky",
+    custom: true,
+  };
+  config.customCategories.push(category);
+  return commitTemplateConfigWithScan(config);
+}
+
+async function updateCustomTemplateCategory(categoryId, input) {
+  const config = await readTemplateConfig();
+  const customCategories = updateCustomTemplateCategoryConfig(
+    config.customCategories,
+    categoryId,
+    input,
+  );
+  const updatedCategory = customCategories.find((category) => category.id === categoryId);
+  const existingNames = [
+    ...TEMPLATE_CATEGORIES.map((category) => category.label),
+    ...customCategories
+      .filter((category) => category.id !== categoryId)
+      .map((category) => category.label),
+  ];
+  if (existingNames.some((name) => name.toLocaleLowerCase("zh-CN") === updatedCategory.label.toLocaleLowerCase("zh-CN"))) {
+    throw new Error("已存在同名的模板库");
+  }
+
+  config.customCategories = customCategories;
+  return commitTemplateConfigWithScan(config);
+}
+
+async function deleteCustomTemplateCategory(categoryId) {
+  const config = await readTemplateConfig();
+  const updatedConfig = deleteCustomTemplateCategoryConfig(
+    config.customCategories,
+    config.overrides,
+    categoryId,
+  );
+  config.customCategories = updatedConfig.customCategories;
+  config.overrides = updatedConfig.overrides;
+  return commitTemplateConfigWithScan(config);
+}
+
+async function setTemplateSummary(relativePathValue, summaryValue, expectedRoot) {
+  const config = await readTemplateConfig();
+  assertTemplateRoot(expectedRoot, config.root, "算法源码目录");
   const relativePath = normalizeRelativePath(relativePathValue);
   const target = path.resolve(config.root, relativePath);
   if (!isPathWithin(config.root, target)) throw new Error("模板路径不安全");
   const extension = path.extname(target).toLowerCase();
   if (!TEMPLATE_SOURCE_EXTENSIONS.has(extension)) throw new Error("不支持该模板文件");
-  const stats = await fs.stat(target);
+  const validated = await resolveAlgorithmTemplatePath(config.root, relativePath);
+  const stats = await fs.lstat(validated.realFilePath);
   if (!stats.isFile()) throw new Error("模板文件不存在");
 
   const summary = String(summaryValue || "")
@@ -676,6 +965,7 @@ async function setTemplateSummary(relativePathValue, summaryValue) {
   if (summary) config.summaries[relativePath] = summary;
   else delete config.summaries[relativePath];
   await saveTemplateConfig(config);
+  templateLibraryScanVersion += 1;
 
   if (templateLibraryCache?.root === config.root) {
     const items = templateLibraryCache.items.map((item) =>
@@ -697,20 +987,201 @@ async function setTemplateSummary(relativePathValue, summaryValue) {
 async function openTemplateFile(filePathValue) {
   const config = await readTemplateConfig();
   const target = path.resolve(String(filePathValue || ""));
-  if (!isPathWithin(config.root, target)) throw new Error("模板路径不安全");
-  const extension = path.extname(target).toLowerCase();
+  const roots = [config.root, ...Object.values(config.profiles || {}).map((profile) => profile?.root).filter((root) => typeof root === "string" && path.isAbsolute(root))];
+  const root = roots.find((candidate) => isPathWithin(candidate, target));
+  if (!root) throw new Error("模板路径不安全");
+  const relativePath = path.relative(root, target);
+  const validated = await resolveAlgorithmTemplatePath(root, relativePath);
+  const extension = path.extname(validated.filePath).toLowerCase();
   if (!TEMPLATE_SOURCE_EXTENSIONS.has(extension)) throw new Error("不支持打开该文件");
-  const stats = await fs.stat(target);
+  const stats = await fs.lstat(validated.realFilePath).catch(() => { throw new Error("模板文件不存在，请刷新模板库或检查文件位置"); });
   if (!stats.isFile()) throw new Error("模板文件不存在");
-  const normalized = target.replace(/\\/g, "/");
+  const openPath = validated.filePath;
+  const normalized = openPath.replace(/\\/g, "/");
   try {
-    await shell.openExternal(`vscode://file/${encodeURI(normalized)}`);
+    await shell.openExternal(`vscode://file/${encodeURI(normalized).replace(/[?#]/g, encodeURIComponent)}`);
     return { opened: true, method: "vscode" };
   } catch {
-    const fallbackError = await shell.openPath(target);
+    const fallbackError = await shell.openPath(openPath);
     if (fallbackError) throw new Error(fallbackError);
     return { opened: true, method: "system" };
   }
+}
+
+function assertTemplateRoot(expectedRoot, actualRoot, label) {
+  if (
+    typeof expectedRoot !== "string" ||
+    !path.isAbsolute(expectedRoot) ||
+    templateRootKey(expectedRoot) !== templateRootKey(actualRoot)
+  ) {
+    throw new Error(`${label}已更改，请刷新模板列表后重试`);
+  }
+}
+
+function algorithmLanguageId(extension) {
+  const languages = {
+    ".c": "c",
+    ".cc": "cpp",
+    ".cpp": "cpp",
+    ".cxx": "cpp",
+    ".h": "c",
+    ".hpp": "cpp",
+    ".java": "java",
+    ".js": "javascript",
+    ".py": "python",
+    ".rs": "rust",
+    ".ts": "typescript",
+    ".go": "go",
+  };
+  return languages[extension] || "";
+}
+
+function managedSnippet(root, template) {
+  const conversion = expandSnippetBody(template.body);
+  return { ...template, source: "vscode", root, plainBody: conversion.body, conversionWarnings: conversion.warnings };
+}
+
+async function readManagedTemplate(input) {
+  if (input?.source === "algorithm") {
+    const config = await readTemplateConfig();
+    assertTemplateRoot(input.root, config.root, "算法源码目录");
+    const template = await readAlgorithmTemplate(config.root, input.relativePath);
+    return {
+      ...template,
+      source: "algorithm",
+      root: config.root,
+      description: String(config.summaries[template.relativePath] || "").slice(0, 1200),
+      languageIds: [algorithmLanguageId(template.extension)].filter(Boolean),
+    };
+  }
+  if (input?.source === "vscode") {
+    const root = await getVsCodeSnippetRoot();
+    assertTemplateRoot(input.root, root, "VS Code 模板目录");
+    return managedSnippet(root, await readSnippetInDirectory(root, input));
+  }
+  throw new Error("模板来源无效");
+}
+
+async function refreshChangedLibrary(source, deferRefresh = false) {
+  if (source === "algorithm") templateLibraryCache = null;
+  if (deferRefresh) return {};
+  // The write has already succeeded. A failed rescan must not invite a second write.
+  try {
+    return source === "algorithm"
+      ? { library: await scanTemplateLibrary(true) }
+      : { vsCodeLibrary: await getVsCodeSnippetLibrary() };
+  } catch {
+    return { refreshWarning: "文件已更新，列表刷新失败，请手动刷新模板。" };
+  }
+}
+
+async function removeAlgorithmTemplateFromPlan(filePath) {
+  const normalize = (value) => process.platform === "win32"
+    ? path.resolve(value).toLowerCase()
+    : path.resolve(value);
+  const queue = await getStudyPlanService().getQueue();
+  const matching = queue.items.filter((item) =>
+    item.type === "template" && normalize(item.filePath) === normalize(filePath),
+  );
+  for (const item of matching) {
+    await getStudyPlanService().remove(item.id);
+  }
+  return matching.length;
+}
+
+async function saveManagedTemplate(input) {
+  let saved;
+  let selected;
+  if (input?.source === "algorithm") {
+    const config = await readTemplateConfig();
+    assertTemplateRoot(input.root, config.root, "算法源码目录");
+    saved = await updateAlgorithmTemplate(config.root, input, input.input);
+    selected = { source: input.source, relativePath: saved.relativePath };
+  } else if (input?.source === "vscode") {
+    const root = await getVsCodeSnippetRoot();
+    assertTemplateRoot(input.root, root, "VS Code 模板目录");
+    const snippet = await updateSnippetInDirectory(root, input, { ...input.input, returnSnippet: true });
+    saved = managedSnippet(root, snippet);
+    selected = { source: input.source, fileName: input.fileName, name: saved.name };
+  } else {
+    throw new Error("模板来源无效");
+  }
+  return { ...(await refreshChangedLibrary(input.source)), selected, saved };
+}
+
+async function deleteManagedTemplate(input) {
+  const warnings = [];
+  if (input?.source === "algorithm") {
+    const config = await readTemplateConfig();
+    assertTemplateRoot(input.root, config.root, "算法源码目录");
+    const removed = await deleteAlgorithmTemplate(config.root, input, {
+      remove: (filePath) => shell.trashItem(filePath),
+    });
+    try {
+      await removeAlgorithmTemplateFromPlan(removed.filePath);
+    } catch {
+      warnings.push("计划中的模板引用未能清理。");
+    }
+    const relativePath = normalizeRelativePath(removed.relativePath);
+    delete config.overrides[relativePath];
+    delete config.summaries[relativePath];
+    try {
+      await saveTemplateConfig(config);
+    } catch {
+      warnings.push("分类和题目大意设置未能清理。");
+    }
+  } else if (input?.source === "vscode") {
+    const root = await getVsCodeSnippetRoot();
+    assertTemplateRoot(input.root, root, "VS Code 模板目录");
+    await deleteSnippetInDirectory(root, input);
+  } else {
+    throw new Error("模板来源无效");
+  }
+  return {
+    ...(await refreshChangedLibrary(input.source, input.deferRefresh)),
+    selected: null,
+    warning: warnings.length ? `模板已删除，但${warnings.join(" ")}` : "",
+  };
+}
+
+async function copyManagedTemplate(input) {
+  const source = input?.source;
+  if (source !== "algorithm" && source !== "vscode") throw new Error("模板来源无效");
+  let selected;
+  if (source === "algorithm") {
+    const config = await readTemplateConfig();
+    assertTemplateRoot(input.root, config.root, "算法源码目录");
+    const sourceTemplate = await readAlgorithmTemplate(config.root, input.relativePath);
+    if (sourceTemplate.revision !== input.revision) {
+      throw new Error("算法源码已发生变化，请重新打开模板后重试");
+    }
+    const targetRoot = await getVsCodeSnippetRoot();
+    assertTemplateRoot(input.targetRoot, targetRoot, "VS Code 模板目录");
+    const filePath = await createSnippetInDirectory(targetRoot, {
+      name: input.input?.name,
+      prefixes: input.input?.prefixes,
+      scope: input.input?.scope,
+      description: input.input?.description,
+      body: escapeSnippetBody(input.input?.body),
+    });
+    selected = { source: "vscode", fileName: path.basename(filePath), name: input.input.name.trim() };
+  } else {
+    const sourceRoot = await getVsCodeSnippetRoot();
+    assertTemplateRoot(input.root, sourceRoot, "VS Code 模板目录");
+    const sourceTemplate = await readSnippetInDirectory(sourceRoot, input);
+    if (sourceTemplate.revision !== input.revision) {
+      throw new Error("VS Code 模板文件已发生变化，请刷新列表后重试");
+    }
+    const config = await readTemplateConfig();
+    assertTemplateRoot(input.targetRoot, config.root, "算法源码目录");
+    const created = await createAlgorithmTemplate(config.root, {
+      filename: input.input?.filename,
+      body: input.input?.body,
+    });
+    selected = { source: "algorithm", relativePath: created.relativePath };
+  }
+
+  return { ...(await refreshChangedLibrary(selected.source, input.deferRefresh)), selected };
 }
 
 function wait(milliseconds) {
@@ -718,10 +1189,11 @@ function wait(milliseconds) {
 }
 
 async function fetchCodeforcesNow(endpoint) {
+  const { fetchCodeforcesDesktopResponse, codeforcesResult } = await import("./shared/codeforces-transport.mjs");
   let lastError;
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
-      const response = await fetch(`https://codeforces.com/api/${endpoint}`, {
+      const response = await fetchCodeforcesDesktopResponse(endpoint, {
         headers: {
           "User-Agent": "CF-Compass/2.0",
           Accept: "application/json",
@@ -735,20 +1207,23 @@ async function fetchCodeforcesNow(endpoint) {
         } catch {
           failureBody = null;
         }
-        throw new Error(
+        const failure = new Error(
           failureBody?.comment
             ? `Codeforces：${failureBody.comment}`
             : `Codeforces 请求失败（HTTP ${response.status}）`,
         );
+        failure.httpStatus = response.status;
+        throw failure;
       }
       const body = await response.json();
-      if (body.status !== "OK") {
-        throw new Error(body.comment || "Codeforces API 返回异常");
-      }
-      return body.result;
+      return codeforcesResult(body);
     } catch (error) {
       lastError = error;
-      if (attempt < 2) await wait(900 * (attempt + 1));
+      if (error.retryable === false) break;
+      if (error.httpStatus >= 400 && error.httpStatus < 500 && error.httpStatus !== 429) break;
+      // An unpublished rating is expected state, not a transient transport fault.
+      if (endpoint.startsWith('contest.ratingChanges?') && /rating changes (?:are )?(?:unavailable|not available)|has not been rated|not rated yet/i.test(error.message || '')) break;
+      if (attempt < 2) await wait(Math.max(API_MIN_INTERVAL_MS, 900 * (attempt + 1)));
     }
   }
   throw lastError;
@@ -929,7 +1404,7 @@ async function loadContestCenterDetail(contestIdValue, force = false) {
   }
 
   const standings = await fetchCodeforces(
-    `contest.standings?contestId=${contestId}&from=1&count=1&showUnofficial=true`,
+    publicStandingsEndpoint(contestId),
   );
   const ratingChanges = contest.isRated
     ? await fetchCodeforces(`contest.ratingChanges?contestId=${contestId}`).catch(() => [])
@@ -980,6 +1455,7 @@ function contestReplayResponse(replay) {
       Number(contest.retryCount || 0) < CONTEST_AUTO_RETRY_LIMIT,
   ).length;
   const processed = completed + failed;
+  const referencePending = contests.filter(needsAutomaticVirtualReference).length;
   return {
     ...replay,
     contests,
@@ -989,7 +1465,8 @@ function contestReplayResponse(replay) {
       failed,
       pending,
       retryable,
-      autoRemaining: pending + retryable,
+      referencePending,
+      autoRemaining: pending + retryable + referencePending,
       processed,
       percent: contests.length
         ? Math.round((processed / contests.length) * 100)
@@ -998,72 +1475,30 @@ function contestReplayResponse(replay) {
   };
 }
 
-function mergeContestReplayHistory(cache, previous) {
-  const handle = String(cache?.handle || cache?.user?.handle || "");
-  const sameHandle =
-    String(previous?.handle || "").toLowerCase() === handle.toLowerCase();
-  const previousMap = new Map(
-    (sameHandle && Array.isArray(previous?.contests) ? previous.contests : []).map(
-      (contest) => [Number(contest.contestId), contest],
-    ),
-  );
-  const previousVersion = Number(previous?.version || 0);
-  const contests = (Array.isArray(cache?.ratingHistory) ? cache.ratingHistory : [])
-    .map((change) => {
-      const contestId = Number(change.contestId);
-      const existing = previousMap.get(contestId);
-      return {
-        ...(existing || {}),
-        contestId,
-        contestName: String(change.contestName || existing?.contestName || `Contest ${contestId}`),
-        dateSeconds:
-          Number(existing?.startTimeSeconds) ||
-          Number(change.ratingUpdateTimeSeconds) ||
-          0,
-        oldRating: Number(change.oldRating) || 0,
-        newRating: Number(change.newRating) || 0,
-        ratingDelta: (Number(change.newRating) || 0) - (Number(change.oldRating) || 0),
-        officialRank: Number(change.rank) || Number(existing?.officialRank) || null,
-        category: classifyContestName(change.contestName || existing?.contestName),
-        status:
-          existing?.status === "ready"
-            ? "ready"
-            : existing?.status === "error" &&
-                previousVersion >= CONTEST_REPLAY_VERSION
-              ? "error"
-              : "pending",
-        error:
-          existing?.status === "error" &&
-          previousVersion >= CONTEST_REPLAY_VERSION
-            ? existing.error || null
-            : null,
-        retryCount:
-          existing?.status === "error" &&
-          previousVersion >= CONTEST_REPLAY_VERSION
-            ? Number(existing.retryCount || 0)
-            : 0,
-      };
-    })
-    .filter((contest) => Number.isInteger(contest.contestId) && contest.contestId > 0)
-    .sort((first, second) => second.dateSeconds - first.dateSeconds);
-
-  return {
-    version: CONTEST_REPLAY_VERSION,
-    handle,
-    syncedAt: new Date().toISOString(),
-    contests,
-  };
+function mergeContestReplayHistory(cache, previous, center) {
+  return mergeSessions(cache, previous, center, classifyContestName, CONTEST_REPLAY_VERSION);
 }
 
+let contestReplayWriteQueue = Promise.resolve();
+function withContestReplayLock(operation) {
+  const task = contestReplayWriteQueue.then(operation);
+  contestReplayWriteQueue = task.catch(() => undefined);
+  return task;
+}
 async function refreshContestReplayIndex() {
-  const cache = await readJson("cache.json", null);
-  if (!cache?.handle || !Array.isArray(cache?.ratingHistory)) {
-    return contestReplayResponse(emptyContestReplay(cache?.handle));
-  }
-  const previous = await readJson("contest-replay.json", emptyContestReplay(cache.handle));
-  const replay = mergeContestReplayHistory(cache, previous);
-  await writeJson("contest-replay.json", replay);
-  return contestReplayResponse(replay);
+  return withContestReplayLock(async () => {
+    const cache = await readJson("cache.json", null);
+    if (!cache?.handle) return contestReplayResponse(emptyContestReplay(cache?.handle));
+    const previous = await readJson("contest-replay.json", emptyContestReplay(cache.handle));
+    for (const entry of previous.contests || []) {
+      recoverStandingsFailure(entry);
+      if (entry.status === "calculating" && !contestCalculationTasks.has(replayKey(entry))) entry.status = "pending";
+    }
+    const center = await readJson("contest-center.json", {});
+    const replay = mergeContestReplayHistory(cache, previous, center);
+    await writeJson("contest-replay.json", replay);
+    return contestReplayResponse(replay);
+  });
 }
 
 async function loadCarrotModule() {
@@ -1084,57 +1519,32 @@ function findRatedHandle(row, ratingByHandle) {
 }
 
 function problemSubmissionSummary(problem, contest, submissions) {
-  const problemSubmissions = submissions.filter(
-    (submission) =>
-      Number(submission?.problem?.contestId || submission?.contestId) ===
-        Number(problem.contestId) &&
-      String(submission?.problem?.index || "") === String(problem.index),
-  );
-  const contestStart = Number(contest.startTimeSeconds) || 0;
-  const contestEnd = contestStart + (Number(contest.durationSeconds) || 0);
-  const officialSubmissions = problemSubmissions.filter((submission) => {
-    const participantType = submission?.author?.participantType;
-    if (participantType && participantType !== "CONTESTANT") return false;
-    const relative = Number(submission?.relativeTimeSeconds);
-    if (Number.isFinite(relative)) {
-      return relative >= 0 && relative <= Number(contest.durationSeconds || 0);
-    }
-    const timestamp = Number(submission?.creationTimeSeconds) || 0;
-    return timestamp >= contestStart && timestamp <= contestEnd;
-  });
-  const contestAccepted = officialSubmissions.find(
-    (submission) => submission.verdict === "OK",
-  );
-  const allAccepted = problemSubmissions.filter(
-    (submission) => submission.verdict === "OK",
-  );
-  return {
-    contestResult: contestAccepted
-      ? "accepted"
-      : officialSubmissions.length
-        ? "attempted"
-        : "not-attempted",
-    contestAttempts: officialSubmissions.length,
-    rejectedAttempts: officialSubmissions.filter(
-      (submission) => submission.verdict && submission.verdict !== "OK",
-    ).length,
-    firstAcTimeSeconds: contestAccepted
-      ? Number(contestAccepted.relativeTimeSeconds) ||
-        Math.max(0, Number(contestAccepted.creationTimeSeconds) - contestStart)
-      : null,
-    currentStatus: contestAccepted
-      ? "contest-ac"
-      : allAccepted.length
-        ? "upsolved"
-        : "unsolved",
-    currentAcCount: allAccepted.length,
-  };
+  return summarizeProblem(problem, contest, submissions);
 }
 
 async function calculateContestReplayEntry(entry, cache) {
   const contestId = Number(entry.contestId);
+  if (entry.rated === false) {
+    // A complete cached contest detail is sufficient for replay and upsolving.
+    // Do not make these actions wait for a standings/rating request.
+    const center = await readJson("contest-center.json", {});
+    const metadata = center.contests?.find((contest) => Number(contest.id) === contestId);
+    const detail = center.details?.[contestId];
+    const cachedProblems = detail?.problems;
+    const standings = Number(metadata?.durationSeconds) > 0 && Array.isArray(cachedProblems) && cachedProblems.length > 0 &&
+      cachedProblems.every((problem) => Number(problem.contestId) === contestId && problem.index)
+      ? { contest: metadata, problems: cachedProblems }
+      : await fetchCodeforces(publicStandingsEndpoint(contestId));
+    if (!standings?.contest || !standings.problems?.length) throw new Error("比赛题目或时长暂不可用，请稍后重试");
+    const global = new Map((cache?.problems || []).filter((p) => Number(p.contestId) === contestId).map((p) => [p.index, p]));
+    return {
+      ...enrichSession(entry, standings.contest, standings.problems.map((p) => ({ ...global.get(p.index), ...p })), cache?.submissions || []),
+      category: classifyContestName(standings.contest.name || entry.contestName),
+      calculatedAt: new Date().toISOString(),
+    };
+  }
   const [standings, ratingChanges] = await Promise.all([
-    fetchCodeforces(`contest.standings?contestId=${contestId}`),
+    fetchCodeforces(publicStandingsEndpoint(contestId)),
     fetchCodeforces(`contest.ratingChanges?contestId=${contestId}`),
   ]);
   if (!standings?.contest || !Array.isArray(standings.rows)) {
@@ -1148,12 +1558,6 @@ async function calculateContestReplayEntry(entry, cache) {
   const targetChange =
     ratingChanges.find(
       (change) => String(change.handle || "").toLowerCase() === handle,
-    ) ||
-    ratingChanges.find(
-      (change) =>
-        Number(change.oldRating) === Number(entry.oldRating) &&
-        Number(change.newRating) === Number(entry.newRating) &&
-        Number(change.rank) === Number(entry.officialRank),
     );
   if (!targetChange) throw new Error("无法在官方 Rating 变化中定位当前用户");
 
@@ -1259,11 +1663,10 @@ async function calculateContestReplayEntry(entry, cache) {
 }
 
 async function calculateContestReplay(contestId, force = false) {
-  const numericContestId = Number(contestId);
-  if (!Number.isInteger(numericContestId) || numericContestId <= 0) {
-    throw new Error("无效的比赛编号");
+  const key = String(contestId);
+  if (!/^[1-9]\d*(?::virtual:[1-9]\d*|:unofficial)?$/.test(key)) {
+    throw new Error("无效的参赛记录编号");
   }
-  const key = String(numericContestId);
   if (contestCalculationTasks.has(key)) return contestCalculationTasks.get(key);
 
   const task = (async () => {
@@ -1275,7 +1678,7 @@ async function calculateContestReplay(contestId, force = false) {
       contests: indexed.contests,
     };
     const index = replay.contests.findIndex(
-      (contest) => Number(contest.contestId) === numericContestId,
+      (contest) => replayKey(contest) === key,
     );
     if (index < 0) throw new Error("比赛不在当前用户的有效参赛记录中");
     if (!force && replay.contests[index].status === "ready") {
@@ -1289,7 +1692,12 @@ async function calculateContestReplay(contestId, force = false) {
       error: null,
       retryCount: force ? 0 : Number(replay.contests[index].retryCount || 0),
     };
-    await writeJson("contest-replay.json", replay);
+    await withContestReplayLock(async () => {
+      const latest = await readJson("contest-replay.json", replay);
+      if (latest.handle !== replay.handle) throw new Error("当前账号已变化，请重新打开复盘");
+      latest.contests = latest.contests.map((item) => replayKey(item) === key ? replay.contests[index] : item);
+      await writeJson("contest-replay.json", latest);
+    });
     try {
       replay.contests[index] = await calculateContestReplayEntry(
         replay.contests[index],
@@ -1304,10 +1712,24 @@ async function calculateContestReplay(contestId, force = false) {
         failedAt: new Date().toISOString(),
       };
     }
-    replay.syncedAt = new Date().toISOString();
-    replay.contests.sort((first, second) => second.dateSeconds - first.dateSeconds);
-    await writeJson("contest-replay.json", replay);
-    return contestReplayResponse(replay);
+    // Network work can overlap other calculations or an account switch.
+    // Merge only this result into the latest index, never overwrite another session.
+    return withContestReplayLock(async () => {
+      const latest = await readJson("contest-replay.json", replay);
+      const currentCache = await readJson("cache.json", {});
+      if (String(currentCache.handle || "").toLowerCase() !== replay.handle.toLowerCase() ||
+          String(latest.handle || "").toLowerCase() !== replay.handle.toLowerCase()) {
+        return contestReplayResponse(latest);
+      }
+      const latestEntry = findReplayEntry(latest.contests, key);
+      if (latestEntry?.submissionFingerprint === replay.contests[index].submissionFingerprint) {
+        latest.contests = latest.contests.map((item) => replayKey(item) === key ? replay.contests[index] : item);
+      }
+      latest.syncedAt = new Date().toISOString();
+      latest.contests.sort((first, second) => second.dateSeconds - first.dateSeconds);
+      await writeJson("contest-replay.json", latest);
+      return contestReplayResponse(latest);
+    });
   })().finally(() => contestCalculationTasks.delete(key));
 
   contestCalculationTasks.set(key, task);
@@ -1323,10 +1745,63 @@ async function calculateNextContestReplay() {
         contest.status === "error" &&
         Number(contest.retryCount || 0) < CONTEST_AUTO_RETRY_LIMIT,
     );
-  return next
-    ? calculateContestReplay(next.contestId)
-    : replay;
+  if (next) return calculateContestReplay(replayKey(next));
+  const reference = replay.contests.find(needsAutomaticVirtualReference);
+  if (reference) return calculateVirtualReference(replayKey(reference));
+  return replay;
 }
+
+function needsAutomaticVirtualReference(contest) {
+  return contest.participationType === "VIRTUAL" && contest.status === "ready" &&
+    (!contest.virtualReference || (contest.virtualReference.status === "ready" && (!contest.virtualReference.ratingField || !contest.virtualReference.ratedEvidence) && !contest.virtualReference.refreshError)) && Number(contest.durationSeconds) > 0 &&
+    Number(contest.sessionStartTimeSeconds) > 0 &&
+    Date.now() / 1000 >= Number(contest.sessionStartTimeSeconds) + Number(contest.durationSeconds);
+}
+
+const virtualReferenceTasks = new Map();
+async function calculateVirtualReference(id) {
+  const key = String(id);
+  if (!/^[1-9]\d*:virtual:[1-9]\d*$/.test(key)) throw Error("无效的虚拟参赛编号");
+  const indexed = await refreshContestReplayIndex();
+  const entry = findReplayEntry(indexed.contests, key);
+  if (!entry || entry.participationType !== "VIRTUAL" || entry.status !== "ready") throw Error("本次虚拟复盘尚未准备好");
+  const cache = await readJson("cache.json", {});
+  if (normalizedReplayHandle(cache.handle) !== normalizedReplayHandle(indexed.handle)) throw Error("当前账号已变化，请重新打开复盘");
+  const taskKey = `${normalizedReplayHandle(indexed.handle)}:${key}`;
+  if (virtualReferenceTasks.has(taskKey)) return virtualReferenceTasks.get(taskKey);
+  const task = (async () => {
+    let reference;
+    try {
+      const [standings, ratingChanges] = await Promise.all([
+        fetchCodeforces(publicStandingsEndpoint(entry.contestId)),
+        fetchCodeforces(`contest.ratingChanges?contestId=${entry.contestId}`),
+      ]);
+      const submissions = await loadVirtualSubmissions(fetchCodeforces, entry.contestId, cache.handle);
+      reference = await estimateVirtualReference({ entry, cache: { ...cache, submissions, virtualSubmissionsComplete: true }, standings, ratingChanges });
+    } catch (error) {
+      reference = { status: "unavailable", reason: error.code || null, error: String(error.message || "参考分暂不可用").slice(0, 300),
+        submissionFingerprint: entry.submissionFingerprint, calculatedAt: new Date().toISOString() };
+    }
+    return withContestReplayLock(async () => {
+      const latest = await readJson("contest-replay.json", {});
+      const latestCache = await readJson("cache.json", {});
+      const current = findReplayEntry(latest.contests, key);
+      if (normalizedReplayHandle(latest.handle) !== normalizedReplayHandle(indexed.handle) ||
+          normalizedReplayHandle(latestCache.handle) !== normalizedReplayHandle(indexed.handle) ||
+          latestCache.syncedAt !== cache.syncedAt || current?.submissionFingerprint !== entry.submissionFingerprint) {
+        throw Error("参赛数据已更新，请重新计算本场参考分");
+      }
+      current.virtualReference = reference.status === "unavailable" && current.virtualReference?.status === "ready"
+        ? { ...current.virtualReference, refreshError: reference.error }
+        : reference;
+      await writeJson("contest-replay.json", latest);
+      return contestReplayResponse(latest);
+    });
+  })().finally(() => virtualReferenceTasks.delete(taskKey));
+  virtualReferenceTasks.set(taskKey, task);
+  return task;
+}
+function normalizedReplayHandle(value) { return String(value || "").toLowerCase(); }
 
 function startContestReplayAutoCalculation() {
   if (contestAutoCalculationPromise) return contestAutoCalculationPromise;
@@ -1362,7 +1837,9 @@ function sanitizeAiReviews(input) {
     const normalized = normalizeAiReview(value);
     reviews[String(key).slice(0, 80)] = {
       ...normalized,
+      ...sanitizeReviewEvidence(value),
       contestId: Number(value.contestId) || null,
+      replayId: String(value.replayId || value.contestId || "").slice(0, 80),
       contestName: String(value.contestName || "").slice(0, 240),
       provider: String(value.provider || "deepseek").slice(0, 40),
       model: String(value.model || "").slice(0, 100),
@@ -1377,6 +1854,8 @@ function sanitizeAiReviews(input) {
   return reviews;
 }
 
+let normalizeTrainingProfiles;
+let normalizeProblemLists;
 function sanitizeStudyData(input) {
   const source = input && typeof input === "object" ? input : {};
   const settings = source.settings && typeof source.settings === "object"
@@ -1415,6 +1894,7 @@ function sanitizeStudyData(input) {
   const plan = source.plan && typeof source.plan === "object"
     ? {
         date: String(source.plan.date || "").slice(0, 20),
+        trainingContext: String(source.plan.trainingContext || "").slice(0, 20000),
         recommendationVersion: clampNumber(
           source.plan.recommendationVersion,
           1,
@@ -1457,6 +1937,18 @@ function sanitizeStudyData(input) {
   const contestQueue = Array.isArray(source.contestQueue)
     ? [...new Set(source.contestQueue.slice(0, 1000).map((key) => String(key).slice(0, 80)))]
     : [];
+  const contestQueueProblems = {};
+  for (const key of contestQueue) {
+    const value = source.contestQueueProblems?.[key];
+    if (!value || typeof value !== "object" || !/^[1-9]\d*-[A-Za-z0-9]+$/.test(key)) continue;
+    const [contestId, index] = key.split("-");
+    contestQueueProblems[key] = {
+      contestId: Number(contestId), index,
+      name: String(value.name || "").slice(0, 240),
+      rating: Number.isFinite(Number(value.rating)) && Number(value.rating) > 0 ? Number(value.rating) : null,
+      tags: Array.isArray(value.tags) ? value.tags.slice(0, 20).map((tag) => String(tag).slice(0, 80)) : [],
+    };
+  }
   const aiReviews = sanitizeAiReviews(source.aiReviews);
 
   return {
@@ -1465,7 +1957,10 @@ function sanitizeStudyData(input) {
     reviews,
     aiReviews,
     contestQueue,
+    contestQueueProblems,
     plan,
+    trainingProfiles: normalizeTrainingProfiles(source.trainingProfiles),
+    problemLists: normalizeProblemLists(source.problemLists),
     settings: {
       language: ["zh-CN", "en-US"].includes(settings.language)
         ? settings.language
@@ -1621,10 +2116,21 @@ function sanitizeStudyData(input) {
           : needsLobbyVisibilityUpgrade && Number(settings.panelOpacity) === 82
             ? DEFAULT_SETTINGS.panelOpacity
             : settings.panelOpacity,
-        58,
-        96,
+        0,
+        100,
         DEFAULT_SETTINGS.panelOpacity,
       ),
+      panelBlur: clampNumber(settings.panelBlur, 0, 24, DEFAULT_SETTINGS.panelBlur),
+      panelShadow: clampNumber(settings.panelShadow, 0, 60, DEFAULT_SETTINGS.panelShadow),
+      wallpaperShade: clampNumber(settings.wallpaperShade, 0, 60, DEFAULT_SETTINGS.wallpaperShade),
+      customVisibilityPreset: settings.customVisibilityPreset && typeof settings.customVisibilityPreset === "object"
+        ? Object.fromEntries([
+            ["wallpaperClarity", 0, 100, 100], ["wallpaperOpacity", 0, 100, 100],
+            ["wallpaperBrightness", 55, 135, 100], ["wallpaperScale", 100, 155, 100],
+            ["panelOpacity", 0, 100, 72], ["panelBlur", 0, 24, 12],
+            ["panelShadow", 0, 60, 30], ["wallpaperShade", 0, 60, 15],
+          ].map(([key, min, max, fallback]) => [key, clampNumber(settings.customVisibilityPreset[key], min, max, fallback)]))
+        : null,
       wallpaperFavorites: Array.isArray(settings.wallpaperFavorites)
         ? settings.wallpaperFavorites.slice(0, 500).map((item) => String(item).slice(0, 80))
         : DEFAULT_SETTINGS.wallpaperFavorites,
@@ -1660,6 +2166,7 @@ function sanitizeStudyData(input) {
       accentTheme: ["sky", "mint", "coral"].includes(settings.accentTheme)
         ? settings.accentTheme
         : DEFAULT_SETTINGS.accentTheme,
+      titlebarColor: /^#[0-9a-f]{6}$/i.test(settings.titlebarColor || "") ? settings.titlebarColor : "",
       reduceMotion:
         typeof settings.reduceMotion === "boolean"
           ? settings.reduceMotion
@@ -1722,7 +2229,15 @@ const aiService = createAiService({
   writeJson,
   safeStorage,
   net,
-  getCache: () => readJson("cache.json", null),
+  getCache: async () => {
+    const cache = await readJson("cache.json", null);
+    const study = await readStudyData();
+    const { selectRatingView } = await import("./shared/rating-view.mjs");
+    const { getTrainingProfile } = await import("./shared/training-profile.mjs");
+    const profile = getTrainingProfile(cache?.user, study);
+    const combined = profile?.displayRatingMode === 'combined' || profile?.ratingMode === 'combined' ? await getCombinedRatingService().get() : null;
+    return selectRatingView(cache, study, null, combined);
+  },
   getStudy: () => readStudyData(),
   getReplay: () => readJson("contest-replay.json", null),
   getDemoData: () => buildDemoAiData(),
@@ -1742,7 +2257,7 @@ function validContestReplay(value) {
   return Boolean(
     value &&
       typeof value === "object" &&
-      value.version === CONTEST_REPLAY_VERSION &&
+      Number.isInteger(value.version) && value.version >= 1 && value.version <= CONTEST_REPLAY_VERSION &&
       Array.isArray(value.contests),
   );
 }
@@ -1764,24 +2279,7 @@ async function appendActivity(type, detail, status = "success") {
 }
 
 async function getBackupFiles() {
-  try {
-    const directory = backupDirectory();
-    const names = await fs.readdir(directory);
-    const files = [];
-    for (const name of names.filter((item) => item.endsWith(".json"))) {
-      const target = path.join(directory, name);
-      const stats = await fs.stat(target);
-      files.push({
-        name,
-        path: target,
-        size: stats.size,
-        createdAt: stats.mtime.toISOString(),
-      });
-    }
-    return files.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  } catch {
-    return [];
-  }
+  return listBackupFiles(backupDirectory());
 }
 
 async function collectDataBundle(reason = "manual", snapshot = null) {
@@ -1791,6 +2289,8 @@ async function collectDataBundle(reason = "manual", snapshot = null) {
     : null;
   const snapshotStudy = snapshot?.study ? sanitizeStudyData(snapshot.study) : null;
   const contestReplay = await readJson("contest-replay.json", null);
+  const templateLibrary = await readJsonPath(templateConfigPath(), null);
+  const vscodeSnippetLibrary = await readJson("vscode-snippet-library.json", null);
   return {
     format: "cf-compass-backup",
     version: 1,
@@ -1802,14 +2302,47 @@ async function collectDataBundle(reason = "manual", snapshot = null) {
       study: snapshotStudy || (await readStudyData()),
       contestReplay: validContestReplay(contestReplay) ? contestReplay : null,
       studyPlan: sanitizeStudyPlan(await readJson("study-plan.json", { version: 1, items: [] })),
+      customTraining: await getCustomTrainingService().get(),
+      templateLibrary: sanitizeTemplateLibraryBundle(templateLibrary),
+      vscodeSnippetLibrary: sanitizeVsCodeSnippetLibraryBundle(vscodeSnippetLibrary),
     },
   };
 }
 
+function sanitizeTemplateLibraryBundle(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const root = typeof value.root === "string" && path.isAbsolute(value.root) ? path.resolve(value.root) : "";
+  if (!root) return null;
+  const profiles = {};
+  if (value.profiles && typeof value.profiles === "object" && !Array.isArray(value.profiles)) {
+    for (const profile of Object.values(value.profiles)) {
+      if (!profile || typeof profile.root !== "string" || !path.isAbsolute(profile.root)) continue;
+      profiles[templateRootKey(profile.root)] = {
+        root: path.resolve(profile.root),
+        overrides: normalizeTemplateCategoryOverrides(profile.overrides),
+        summaries: profile.summaries && typeof profile.summaries === "object" ? profile.summaries : {},
+        customCategories: normalizeCustomTemplateCategories(profile.customCategories),
+      };
+    }
+  }
+  return {
+    root,
+    overrides: normalizeTemplateCategoryOverrides(value.overrides),
+    summaries: value.summaries && typeof value.summaries === "object" ? value.summaries : {},
+    customCategories: normalizeCustomTemplateCategories(value.customCategories),
+    profiles,
+  };
+}
+
+function sanitizeVsCodeSnippetLibraryBundle(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  return typeof value.root === "string" && path.isAbsolute(value.root)
+    ? { root: path.resolve(value.root) }
+    : null;
+}
+
 async function pruneBackups(retention) {
-  const files = await getBackupFiles();
-  const removable = files.slice(retention);
-  await Promise.all(removable.map((file) => fs.unlink(file.path).catch(() => undefined)));
+  await pruneAutomaticBackups(backupDirectory(), retention);
 }
 
 async function createAutomaticBackup(reason = "automatic", force = false) {
@@ -1822,9 +2355,9 @@ async function createAutomaticBackup(reason = "automatic", force = false) {
   const target = path.join(backupDirectory(), filename);
   if (!force) {
     const exists = await fs.access(target).then(() => true).catch(() => false);
-    if (exists) return target;
+    if (exists && reason !== "template-settings-update") return target;
   }
-  await writeJsonPath(target, await collectDataBundle(reason));
+  await writeAtomicJson(target, await collectDataBundle(reason));
   await pruneBackups(study.settings.backupRetention);
   await appendActivity("自动备份", `已创建 ${filename}`);
   return target;
@@ -1847,6 +2380,7 @@ async function fetchIncrementalSubmissions(encodedHandle, cached) {
   const existing = canIncrement ? cached.submissions : [];
   const existingIds = new Set(existing.map((submission) => submission.id));
   const added = [];
+  const refreshed = new Map();
   let from = 1;
   let reachedKnown = false;
 
@@ -1857,8 +2391,10 @@ async function fetchIncrementalSubmissions(encodedHandle, cached) {
     if (!Array.isArray(page) || page.length === 0) break;
     for (const submission of page) {
       if (existingIds.has(submission.id)) {
+        // A recently cached TESTING verdict can become OK without a new submission ID.
+        refreshed.set(submission.id, submission);
         reachedKnown = true;
-        break;
+        continue;
       }
       added.push(submission);
     }
@@ -1866,7 +2402,7 @@ async function fetchIncrementalSubmissions(encodedHandle, cached) {
     from += SUBMISSION_PAGE_SIZE;
   }
 
-  const merged = [...added, ...existing];
+  const merged = [...added, ...existing.map((submission) => refreshed.get(submission.id) || submission)];
   const seen = new Set();
   const submissions = merged.filter((submission) => {
     if (seen.has(submission.id)) return false;
@@ -1908,7 +2444,7 @@ async function syncHandle(handle) {
     : fetchCodeforces("problemset.problems");
   const ratingPromise = study.settings.syncRatingHistory
     ? fetchCodeforces(`user.rating?handle=${encoded}`)
-    : Promise.resolve(cached?.ratingHistory || []);
+    : Promise.resolve(String(cached?.handle || "").toLowerCase() === safeHandle.toLowerCase() ? cached?.ratingHistory || [] : []);
   const ratingStandingFresh =
     cached?.ratingStanding?.syncedAt &&
     String(cached?.handle || "").toLowerCase() === safeHandle.toLowerCase() &&
@@ -1931,7 +2467,7 @@ async function syncHandle(handle) {
   const now = new Date().toISOString();
   const ratingStanding = Array.isArray(ratedUsers)
     ? buildRatingStanding(ratedUsers, users[0]?.rating)
-    : cached?.ratingStanding || null;
+    : String(cached?.handle || "").toLowerCase() === safeHandle.toLowerCase() ? cached?.ratingStanding || null : null;
   const payload = {
     version: 2,
     handle: safeHandle,
@@ -1940,6 +2476,7 @@ async function syncHandle(handle) {
     submissions: submissionResult.submissions,
     ratingHistory: Array.isArray(ratingHistory) ? ratingHistory : [],
     ratingStanding,
+    ratingDistribution: Array.isArray(ratedUsers) ? { handle: safeHandle.toLowerCase(), syncedAt: now, ratings: ratedUsers.filter(user => String(user.handle).toLowerCase() !== safeHandle.toLowerCase()).map(user => user.rating).filter(Number.isFinite).sort((a,b)=>b-a) } : String(cached?.handle || "").toLowerCase() === safeHandle.toLowerCase() ? cached?.ratingDistribution || null : null,
     problemsetSyncedAt: canReuseProblemset ? cached.problemsetSyncedAt : now,
     syncedAt: now,
     isDemo: false,
@@ -1995,6 +2532,9 @@ function validateImportBundle(bundle) {
       ? bundle.data.contestReplay
       : emptyContestReplay(bundle.data.cache.handle),
     studyPlan: sanitizeStudyPlan(bundle.data.studyPlan || bundle.data.agentTodo),
+    customTraining: bundle.data.customTraining == null ? null : sanitizeTrainingStore(bundle.data.customTraining),
+    templateLibrary: sanitizeTemplateLibraryBundle(bundle.data.templateLibrary),
+    vscodeSnippetLibrary: sanitizeVsCodeSnippetLibraryBundle(bundle.data.vscodeSnippetLibrary),
   };
 }
 
@@ -2028,26 +2568,46 @@ async function importData() {
     noLink: true,
   });
   if (confirmation.response !== 1) return { canceled: true };
-  await createAutomaticBackup("before-import", true);
-  await Promise.all([
-    writeJson("cache.json", imported.cache, { pretty: false }),
-    writeJson("favorites.json", imported.favorites),
-    writeJson("study.json", imported.study),
-    writeJson("contest-replay.json", imported.contestReplay),
-    writeJson("study-plan.json", imported.studyPlan),
-  ]);
-  await appendActivity(
-    "手动导入",
-    `已导入 ${imported.cache.submissions.length} 条提交与 ${Object.keys(imported.study.notes).length} 份笔记`,
-  );
-  return {
-    canceled: false,
-    path: sourcePath,
-    cache: imported.cache,
-    favorites: imported.favorites,
-    study: imported.study,
-    studyPlan: imported.studyPlan,
-  };
+  // Import can restore an active training session. Serialize its commit with
+  // starting training and installing; do not hold the lock while dialogs open.
+  return withTrainingInstallLock(async () => {
+    if ((await appUpdateService.get()).status === "installing") {
+      throw new Error(english ? "Update installation is starting. Wait for the app to restart." : "更新安装正在启动，请等待应用重启。");
+    }
+    await createAutomaticBackup("before-import", true);
+    await Promise.all([
+      writeJson("cache.json", imported.cache, { pretty: false }),
+      writeJson("favorites.json", imported.favorites),
+      writeJson("study.json", imported.study),
+      writeJson("contest-replay.json", imported.contestReplay),
+      writeJson("study-plan.json", imported.studyPlan),
+    ]);
+    if (imported.templateLibrary || imported.vscodeSnippetLibrary) {
+      await withTemplateMutation(async () => {
+        if (imported.templateLibrary) await saveTemplateConfig(imported.templateLibrary);
+        if (imported.vscodeSnippetLibrary) {
+          await writeJson("vscode-snippet-library.json", imported.vscodeSnippetLibrary);
+          scheduleAutomaticBackup("template-settings-update");
+        }
+        templateLibraryScanVersion += 1;
+        templateLibraryCache = null;
+      });
+    }
+    // Old backups do not contain this independent store; preserve current sessions.
+    if (imported.customTraining) await getCustomTrainingService().replaceStore(imported.customTraining);
+    await appendActivity(
+      "手动导入",
+      `已导入 ${imported.cache.submissions.length} 条提交与 ${Object.keys(imported.study.notes).length} 份笔记`,
+    );
+    return {
+      canceled: false,
+      path: sourcePath,
+      cache: imported.cache,
+      favorites: imported.favorites,
+      study: imported.study,
+      studyPlan: imported.studyPlan,
+    };
+  });
 }
 
 async function getDataCenterStatus() {
@@ -2108,6 +2668,7 @@ function createWindow() {
   mainWindow.once("ready-to-show", () => mainWindow.show());
   mainWindow.on("closed", () => {
     mainWindow = null;
+    quitWithoutVisibleWindows();
   });
 }
 
@@ -2153,8 +2714,149 @@ function createStudyPlanWindow() {
     studyPlanWindow.loadFile(path.join(__dirname, "..", "dist", "index.html"), { query: { studyPlanWindow: "1" } });
   }
   studyPlanWindow.once("ready-to-show", () => studyPlanWindow?.show());
-  studyPlanWindow.on("closed", () => { studyPlanWindow = null; });
+  studyPlanWindow.on("closed", () => { studyPlanWindow = null; quitWithoutVisibleWindows(); });
   return studyPlanWindow;
+}
+
+// The audio host is hidden and must not keep a closed Windows/Linux app alive.
+function quitWithoutVisibleWindows() {
+  if (process.platform !== "darwin" && !mainWindow && !studyPlanWindow && !studyTimerWindow) app.quit();
+}
+
+function broadcastStudyTimer(channel, value) {
+  for (const window of BrowserWindow.getAllWindows()) {
+    if (!window.isDestroyed()) window.webContents.send(channel, value);
+  }
+}
+
+function getStudyTimerService() {
+  if (!studyTimerService) studyTimerService = createStudyTimerService({
+    readStore: () => readJson("study-timer.json", null),
+    writeStore: (value) => writeJson("study-timer.json", value),
+    shouldNotify: () => !studyTimerQuitting,
+    onChanged: (value) => broadcastStudyTimer("timer:changed", value),
+    onElapsed: (value) => { void notifyStudyTimerElapsed(value).catch(() => undefined); },
+  });
+  return studyTimerService;
+}
+
+function getStudyTimerAudioService() {
+  if (!studyTimerAudioService) studyTimerAudioService = createStudyTimerAudioService({
+    directory: path.join(app.getPath("userData"), "study-timer-audio"),
+    readStore: () => readJson("study-timer-audio.json", null),
+    writeStore: (value) => writeJson("study-timer-audio.json", value),
+    chooseFile: () => dialog.showOpenDialog(studyTimerWindow || mainWindow, {
+      title: "CF Compass · Timer audio",
+      properties: ["openFile"],
+      filters: [{ name: "Audio", extensions: ["mp3", "wav", "ogg", "m4a", "aac", "flac"] }],
+    }),
+    onChanged: (value) => broadcastStudyTimer("timer:audio-changed", {
+      ...value, playing: studyTimerAudioPlaying, error: studyTimerAudioError || value.error || "",
+    }),
+  });
+  return studyTimerAudioService;
+}
+
+async function getStudyTimerAudioConfig() {
+  let config;
+  try { config = await getStudyTimerAudioService().getConfig(); }
+  catch { config = { source: "default", name: "", error: "audio-unavailable" }; }
+  return { ...config, playing: studyTimerAudioPlaying, error: studyTimerAudioError || config.error || "" };
+}
+
+async function broadcastStudyTimerAudio() {
+  broadcastStudyTimer("timer:audio-changed", await getStudyTimerAudioConfig());
+}
+
+function stopStudyTimerAudio() {
+  studyTimerAudioGeneration += 1;
+  studyTimerAudioPlaying = false;
+  studyTimerAudioCommand = { type: "stop", id: `timer-audio-${studyTimerAudioGeneration}`, source: "default", reason: "preview" };
+  if (studyTimerAudioWindow && !studyTimerAudioWindow.isDestroyed()) {
+    studyTimerAudioWindow.webContents.send("timer:audio-command", studyTimerAudioCommand);
+  }
+}
+
+function createStudyTimerAuxiliaryWindow(audioHost = false) {
+  let existing = audioHost ? studyTimerAudioWindow : studyTimerWindow;
+  if (existing && !existing.isDestroyed()) {
+    if (!audioHost) { if (existing.isMinimized()) existing.restore(); existing.show(); existing.focus(); }
+    return existing;
+  }
+  const window = new BrowserWindow({
+    width: audioHost ? 160 : 480,
+    height: audioHost ? 100 : 690,
+    minWidth: audioHost ? 100 : 380,
+    minHeight: audioHost ? 80 : 540,
+    title: "CF Compass · Timer",
+    backgroundColor: "#071825",
+    icon: path.join(__dirname, "..", "build", "icon.ico"),
+    show: false,
+    skipTaskbar: audioHost,
+    webPreferences: {
+      preload: path.join(__dirname, "preload.cjs"),
+      contextIsolation: true, nodeIntegration: false, sandbox: true,
+      backgroundThrottling: false,
+      ...(audioHost ? { autoplayPolicy: "no-user-gesture-required" } : {}),
+    },
+  });
+  if (audioHost) studyTimerAudioWindow = window;
+  else studyTimerWindow = window;
+  window.setMenuBarVisibility(false);
+  window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  window.webContents.on("will-navigate", (event, url) => { if (!isTrustedRendererUrl(url)) event.preventDefault(); });
+  const query = audioHost ? { studyTimerAudio: "1" } : { studyTimerWindow: "1" };
+  if (process.env.VITE_DEV_SERVER_URL) {
+    const target = new URL(process.env.VITE_DEV_SERVER_URL);
+    for (const [key, value] of Object.entries(query)) target.searchParams.set(key, value);
+    void window.loadURL(target.toString());
+  } else {
+    void window.loadFile(path.join(__dirname, "..", "dist", "index.html"), { query });
+  }
+  if (!audioHost) window.once("ready-to-show", () => { if (!window.isDestroyed()) window.show(); });
+  window.on("closed", () => {
+    if (audioHost) {
+      studyTimerAudioWindow = null;
+      studyTimerAudioPlaying = false;
+      studyTimerAudioCommand = null;
+    } else {
+      studyTimerWindow = null;
+      quitWithoutVisibleWindows();
+    }
+  });
+  return window;
+}
+
+async function playStudyTimerAudio(reason, expectedCompletedAt = null) {
+  const generation = ++studyTimerAudioGeneration;
+  const [config, state] = await Promise.all([getStudyTimerAudioService().getConfig(), getStudyTimerService().getState()]);
+  if (studyTimerQuitting || generation !== studyTimerAudioGeneration || state.mode !== "target") return;
+  if (reason === "alarm" && (state.status !== "completed" || state.completedAt !== expectedCompletedAt)) return;
+  studyTimerAudioError = config.error || "";
+  studyTimerAudioCommand = { type: "play", id: `timer-audio-${generation}`, source: config.source, reason };
+  studyTimerAudioPlaying = true;
+  const window = createStudyTimerAuxiliaryWindow(true);
+  window.webContents.send("timer:audio-command", studyTimerAudioCommand);
+  await broadcastStudyTimerAudio();
+}
+
+async function notifyStudyTimerElapsed(state) {
+  if (studyTimerQuitting) return;
+  const english = (await readStudyData()).settings.language === "en-US";
+  const title = state.mode === "target"
+    ? (english ? "Target time reached" : "定点计时已到时")
+    : (english ? "Countdown finished" : "反向计时已结束");
+  if (studyTimerWindow && !studyTimerWindow.isDestroyed()) studyTimerWindow.flashFrame(true);
+  else mainWindow?.flashFrame(true);
+  // OS notification sound is disabled. Only target mode may play our bounded local audio.
+  if (Notification.isSupported()) new Notification({ title: `CF Compass · ${title}`, body: english ? "Open the study timer to review or reset it." : "打开计划题单计时表查看或重置。", silent: true }).show();
+  if (state.mode === "target") await playStudyTimerAudio("alarm", state.completedAt);
+}
+
+function assertStudyTimerAudioHost(event) {
+  if (!studyTimerAudioWindow || event.sender !== studyTimerAudioWindow.webContents || event.senderFrame !== event.sender.mainFrame) {
+    throw new Error("Audio playback reports are restricted to the timer audio host");
+  }
 }
 
 function trustedRendererUrl() {
@@ -2198,7 +2900,20 @@ function onTrusted(channel, listener) {
   });
 }
 
-app.whenReady().then(() => {
+if (hasSingleInstanceLock) app.whenReady().then(async () => {
+  ({ sanitizeTrainingStore } = await import("../src/lib/training-session-model.mjs"));
+  ({ normalizeTrainingProfiles } = await import("./shared/training-profile.mjs"));
+  ({ normalizeProblemLists } = await import("./shared/problem-lists.mjs"));
+  const templateConfigForRecovery = await readTemplateConfig();
+  const recoveryRoots = [templateConfigForRecovery.root, ...Object.values(templateConfigForRecovery.profiles)
+    .map((profile) => profile?.root)
+    .filter((root) => typeof root === "string" && path.isAbsolute(root))];
+  for (const key of new Set(recoveryRoots.map((root) => templateRootKey(root)))) {
+    const root = recoveryRoots.find((candidate) => templateRootKey(candidate) === key);
+    await recoverStagedTemplateDeletes(root).catch((error) => {
+      console.warn("Could not recover a staged template delete:", error.message);
+    });
+  }
   protocol.handle("cf-material", async (request) => {
     const requestUrl = new URL(request.url);
     const candidate = safeMaterialRelativePath(
@@ -2211,12 +2926,77 @@ app.whenReady().then(() => {
     if (!target) return new Response("Not found", { status: 404 });
     return net.fetch(pathToFileURL(target).href);
   });
+  protocol.handle("cf-timer-audio", async (request) => {
+    const target = new URL(request.url);
+    const kind = target.pathname.slice(1);
+    if (target.hostname !== "local" || target.username || target.password || target.port || !["default", "custom"].includes(kind) || request.method !== "GET") {
+      return new Response("Not found", { status: 404 });
+    }
+    const audioPath = await getStudyTimerAudioService().getAudioPath(kind);
+    const range = request.headers.get("range");
+    const headers = range && /^bytes=\d*-\d*$/.test(range) ? { Range: range } : undefined;
+    return net.fetch(pathToFileURL(audioPath).href, { headers });
+  });
   session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => {
     callback(false);
   });
   session.defaultSession.setPermissionCheckHandler(() => false);
 
+  const updateEligibility = detectUpdateEligibility({
+    platform: process.platform,
+    arch: process.arch,
+    isPackaged: app.isPackaged,
+    execPath: app.getPath("exe"),
+    resourcesPath: process.resourcesPath,
+    env: process.env,
+  });
+  // The renderer supplies actions only. The update provider is fixed in the main process.
+  const updater = updateEligibility.supported
+    ? new (require("electron-updater").NsisUpdater)({
+        provider: "github", owner: "Binah-Dev", repo: "cf-compass",
+        private: false, releaseType: "release",
+      })
+    : null;
+  appUpdateService = createAppUpdateService({
+    ...updateEligibility,
+    updater,
+    currentVersion: app.getVersion(),
+    readConfig: () => readJson("update-settings.json", {}),
+    writeConfig: value => writeJson("update-settings.json", value),
+    hasActiveTraining: async () => {
+      const store = await getCustomTrainingService().get();
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      return store.sessions.some(item => item.status === "running" && item.endTimeSeconds > nowSeconds);
+    },
+    onChanged: value => {
+      for (const window of BrowserWindow.getAllWindows()) {
+        if (!window.isDestroyed()) window.webContents.send("app-update:changed", value);
+      }
+    },
+    openExternal: () => shell.openExternal("https://github.com/Binah-Dev/cf-compass/releases"),
+  });
+  await appUpdateService.init();
+  handleTrusted("app-update:get", () => appUpdateService.get());
+  handleTrusted("app-update:check", () => appUpdateService.check());
+  handleTrusted("app-update:set-auto-check", (_event, enabled) => appUpdateService.setAutoCheck(enabled));
+  handleTrusted("app-update:download", () => appUpdateService.download());
+  handleTrusted("app-update:cancel", () => appUpdateService.cancel());
+  handleTrusted("app-update:install", () => withTrainingInstallLock(() => appUpdateService.install()));
+  handleTrusted("app-update:open-release", () => appUpdateService.openRelease());
+
   handleTrusted("data:get-cache", () => readJson("cache.json", null));
+  handleTrusted("training:get", () => getCustomTrainingService().get());
+  handleTrusted("training:save-draft", (_event, input) => getCustomTrainingService().saveDraft(input));
+  handleTrusted("training:start", (_event, id) => withTrainingInstallLock(async () => {
+    if ((await appUpdateService.get()).status === "installing") {
+      const english = (await readUiLanguage()) === "en-US";
+      throw new Error(english ? "Update installation is starting. Wait for the app to restart." : "更新安装正在启动，请等待应用重启。");
+    }
+    return getCustomTrainingService().start(id);
+  }));
+  handleTrusted("training:finish", (_event, id) => getCustomTrainingService().finish(id));
+  handleTrusted("training:cancel", (_event, id) => getCustomTrainingService().cancel(id));
+  handleTrusted("training:sync", (_event, id) => getCustomTrainingService().sync(id));
   handleTrusted("data:sync", (_event, handle) => syncHandle(handle));
   handleTrusted("contests:get", async () => {
     const replay = await refreshContestReplayIndex();
@@ -2227,6 +3007,25 @@ app.whenReady().then(() => {
     calculateContestReplay(contestId, force),
   );
   handleTrusted("contests:calculate-next", () => calculateNextContestReplay());
+  handleTrusted("contests:virtual-reference", (_event, id) => calculateVirtualReference(id));
+  handleTrusted("rating:combined", async (_event, retry = false) => {
+    return getCombinedRatingService().get(retry === true);
+  });
+  handleTrusted("rating:estimated", async (_event, retry = false) => {
+    if (retry === true) await withContestReplayLock(async () => {
+      const replay = await readJson("contest-replay.json", {});
+      for (const entry of replay.contests || []) {
+        if (entry.participationType !== "VIRTUAL") continue;
+        if (entry.virtualReference?.status === "unavailable") delete entry.virtualReference;
+        else if (entry.virtualReference?.refreshError) delete entry.virtualReference.refreshError;
+      }
+      await writeJson("contest-replay.json", replay);
+    });
+    const cache = await readJson("cache.json", {});
+    const replay = await refreshContestReplayIndex();
+    void startContestReplayAutoCalculation();
+    return buildVirtualRating(cache, replay);
+  });
   handleTrusted("contest-center:get", (_event, force = false) =>
     loadContestCenter(force),
   );
@@ -2259,14 +3058,22 @@ app.whenReady().then(() => {
     return safe;
   });
   handleTrusted("study:get", () => readStudyData());
-  handleTrusted("study:set", async (_event, studyData) => {
+  handleTrusted("study:set", (_event, studyData) => withStudyMutationLock(async () => {
     const safe = sanitizeStudyData(studyData);
     await writeJson("study.json", safe);
     scheduleAutomaticBackup("study-update");
     await broadcastStudyData(safe);
     return safe;
-  });
-  handleTrusted("study:note-set", async (_event, problemKeyValue, noteValue) => {
+  }));
+  handleTrusted("study:problem-lists-set", (_event, lists) => withStudyMutationLock(async () => {
+    const current = await readStudyData();
+    const safe = sanitizeStudyData({ ...current, problemLists: lists });
+    await writeJson("study.json", safe);
+    scheduleAutomaticBackup("problem-lists-update");
+    await broadcastStudyData(safe);
+    return safe;
+  }));
+  handleTrusted("study:note-set", (_event, problemKeyValue, noteValue) => withStudyMutationLock(async () => {
     const problemKey = String(problemKeyValue || "").trim().toUpperCase().slice(0, 80);
     if (!/^\d+-?[A-Z][A-Z0-9]*$/.test(problemKey)) throw new Error("题目标识无效");
     const current = await readStudyData();
@@ -2278,15 +3085,72 @@ app.whenReady().then(() => {
     scheduleAutomaticBackup("study-note-update");
     await broadcastStudyData(safe);
     return safe;
-  });
+  }));
   handleTrusted("plan:get", () => getStudyPlanService().getQueue());
   handleTrusted("plan:add", (_event, problemKey) => getStudyPlanService().addProblem(problemKey));
+  handleTrusted("plan:add-template", (_event, filePath) => getStudyPlanService().addTemplate(filePath));
   handleTrusted("plan:status", (_event, itemId, status) => getStudyPlanService().setStatus(itemId, status));
   handleTrusted("plan:remove", (_event, itemId) => getStudyPlanService().remove(itemId));
   handleTrusted("plan:reorder", (_event, itemIds) => getStudyPlanService().reorder(itemIds));
   handleTrusted("plan:window-open", () => {
     createStudyPlanWindow();
     return { opened: true };
+  });
+  handleTrusted("timer:get", () => getStudyTimerService().getState());
+  handleTrusted("timer:control", async (_event, action) => {
+    const stopsAudio = ["configure", "reset", "cancel"].includes(action?.type);
+    if (stopsAudio) stopStudyTimerAudio();
+    const result = await getStudyTimerService().dispatch(action);
+    // Invalidate an alarm whose asynchronous setup raced with this mutation.
+    if (stopsAudio) { stopStudyTimerAudio(); void broadcastStudyTimerAudio(); }
+    return result;
+  });
+  handleTrusted("timer:window-open", () => {
+    createStudyTimerAuxiliaryWindow();
+    return { opened: true };
+  });
+  handleTrusted("timer:audio-get", () => getStudyTimerAudioConfig());
+  handleTrusted("timer:audio-choose", async () => {
+    if ((await getStudyTimerService().getState()).mode !== "target") throw new Error("Audio is available only in target-time mode");
+    stopStudyTimerAudio();
+    studyTimerAudioError = "";
+    await getStudyTimerAudioService().choose();
+    await broadcastStudyTimerAudio();
+    return getStudyTimerAudioConfig();
+  });
+  handleTrusted("timer:audio-reset", async () => {
+    if ((await getStudyTimerService().getState()).mode !== "target") throw new Error("Audio is available only in target-time mode");
+    stopStudyTimerAudio();
+    studyTimerAudioError = "";
+    await getStudyTimerAudioService().reset();
+    await broadcastStudyTimerAudio();
+    return getStudyTimerAudioConfig();
+  });
+  handleTrusted("timer:audio-preview", async () => {
+    if ((await getStudyTimerService().getState()).mode !== "target") throw new Error("Audio is available only in target-time mode");
+    await playStudyTimerAudio("preview");
+    return getStudyTimerAudioConfig();
+  });
+  handleTrusted("timer:audio-stop", async () => {
+    stopStudyTimerAudio();
+    await broadcastStudyTimerAudio();
+    return getStudyTimerAudioConfig();
+  });
+  handleTrusted("timer:audio-host-ready", (event) => {
+    assertStudyTimerAudioHost(event);
+    return studyTimerAudioCommand;
+  });
+  handleTrusted("timer:audio-playback", async (event, value) => {
+    assertStudyTimerAudioHost(event);
+    if (!value || typeof value.id !== "string" || value.id.length > 80 || typeof value.playing !== "boolean" || (value.error !== undefined && (typeof value.error !== "string" || value.error.length > 80)) || (value.source !== undefined && !["default", "custom"].includes(value.source))) {
+      throw new Error("Invalid audio playback report");
+    }
+    if (value.id !== studyTimerAudioCommand?.id) return { accepted: false };
+    studyTimerAudioPlaying = value.playing;
+    if (value.error) studyTimerAudioError = value.error;
+    if (!value.playing) studyTimerAudioCommand = null;
+    await broadcastStudyTimerAudio();
+    return { accepted: true };
   });
   handleTrusted("appearance:get-wallpaper", () => wallpaperService.get());
   handleTrusted("appearance:get-local-library", () => materialLibraryService.get());
@@ -2297,12 +3161,50 @@ app.whenReady().then(() => {
   handleTrusted("appearance:clear-wallpaper", () => wallpaperService.clear());
   handleTrusted("templates:get", () => scanTemplateLibrary(false));
   handleTrusted("templates:refresh", () => scanTemplateLibrary(true));
-  handleTrusted("templates:choose-folder", () => chooseTemplateRoot());
-  handleTrusted("templates:set-category", (_event, relativePath, categoryId) =>
-    setTemplateCategory(relativePath, categoryId),
+  handleTrusted("templates:choose-folder", () => withTemplateMutation(() => chooseTemplateRoot()));
+  handleTrusted("templates:vscode-snippets:get", () => getVsCodeSnippetLibrary());
+  handleTrusted("templates:vscode-snippets:choose-folder", () => withTemplateMutation(() => chooseVsCodeSnippetRoot()));
+  handleTrusted("templates:vscode-snippets:create", (_event, input) =>
+    withTemplateMutation(async () => {
+      const root = await getVsCodeSnippetRoot();
+      assertTemplateRoot(input?.root, root, "VS Code 模板目录");
+      const filePath = await createSnippetInDirectory(root, input);
+      const { vsCodeLibrary, refreshWarning } = await refreshChangedLibrary("vscode");
+      return { filePath, library: vsCodeLibrary, refreshWarning };
+    }),
   );
-  handleTrusted("templates:set-summary", (_event, relativePath, summary) =>
-    setTemplateSummary(relativePath, summary),
+  handleTrusted("templates:manager:read", (_event, input) => readManagedTemplate(input));
+  handleTrusted("templates:manager:save", (_event, input) =>
+    withTemplateMutation(() => saveManagedTemplate(input)),
+  );
+  handleTrusted("templates:manager:delete", (_event, input) =>
+    withTemplateMutation(() => deleteManagedTemplate(input)),
+  );
+  handleTrusted("templates:manager:copy", (_event, input) =>
+    withTemplateMutation(() => copyManagedTemplate(input)),
+  );
+  handleTrusted("templates:algorithm:create", (_event, input) =>
+    withTemplateMutation(async () => {
+      const config = await readTemplateConfig();
+      assertTemplateRoot(input?.root, config.root, "算法源码目录");
+      const created = await createAlgorithmTemplate(config.root, input?.template);
+      return { template: created, ...(await refreshChangedLibrary("algorithm")) };
+    }),
+  );
+  handleTrusted("templates:category:create", (_event, input) =>
+    withTemplateMutation(() => createCustomTemplateCategory(input)),
+  );
+  handleTrusted("templates:category:update", (_event, categoryId, input) =>
+    withTemplateMutation(() => updateCustomTemplateCategory(categoryId, input)),
+  );
+  handleTrusted("templates:category:delete", (_event, categoryId) =>
+    withTemplateMutation(() => deleteCustomTemplateCategory(categoryId)),
+  );
+  handleTrusted("templates:set-category", (_event, relativePath, categoryId, root) =>
+    withTemplateMutation(() => setTemplateCategory(relativePath, categoryId, root)),
+  );
+  handleTrusted("templates:set-summary", (_event, relativePath, summary, root) =>
+    withTemplateMutation(() => setTemplateSummary(relativePath, summary, root)),
   );
   handleTrusted("templates:open", (_event, filePath) => openTemplateFile(filePath));
   handleTrusted("shell:open-problem", async (_event, url) => {
@@ -2320,6 +3222,16 @@ app.whenReady().then(() => {
   onTrusted("window:close", () => mainWindow?.close());
 
   createWindow();
+  void getStudyTimerService().tick().catch((error) => console.error("Study timer restore failed:", error.message));
+  studyTimerInterval = setInterval(() => {
+    void getStudyTimerService().tick().catch((error) => console.error("Study timer tick failed:", error.message));
+  }, 1000);
+  studyTimerInterval.unref();
+  powerMonitor.on("resume", () => { void getStudyTimerService().tick().catch(() => undefined); });
+  const updateStartupTimer = setTimeout(() => {
+    void appUpdateService.startup().catch(() => undefined);
+  }, 5000);
+  updateStartupTimer.unref();
   app.on("activate", () => {
     if (!mainWindow || mainWindow.isDestroyed()) createWindow();
   });
@@ -2327,4 +3239,26 @@ app.whenReady().then(() => {
 
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();
+});
+
+app.on("before-quit", (event) => {
+  studyTimerQuitting = true;
+  clearInterval(studyTimerInterval);
+  stopStudyTimerAudio();
+  if (!studyTimerQuitFlushed) {
+    event.preventDefault();
+    if (!studyTimerQuitFlush) {
+      const timerFlush = studyTimerService ? studyTimerService.getState().catch(() => undefined) : Promise.resolve();
+      studyTimerQuitFlush = Promise.allSettled([
+        timerFlush,
+        studyMutationQueue.catch(() => undefined),
+        templateMutationQueue.catch(() => undefined),
+      ]).then(() => flushAtomicJsonWrites()).finally(() => {
+        studyTimerQuitFlushed = true;
+        setImmediate(() => app.quit());
+      });
+    }
+  } else {
+    studyTimerService?.dispose();
+  }
 });

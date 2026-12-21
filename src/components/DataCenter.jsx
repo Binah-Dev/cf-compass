@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { getCurrentLocale } from "../i18n";
+import AppUpdatePanel from "./AppUpdatePanel";
 import { DEFAULT_AI_CONFIG, loadAiConfig, saveAiConfig } from "../lib/ai";
 import {
   DEFAULT_CODEFORCES_SOURCE_CONFIG,
@@ -50,6 +51,7 @@ export default function DataCenter({
   onSettingsChange,
   onToast,
 }) {
+  const english = getCurrentLocale() === "en-US";
   const settings = studyData.settings;
   const activity = status?.activity || [];
   const [aiConfig, setAiConfig] = useState(DEFAULT_AI_CONFIG);
@@ -161,13 +163,15 @@ export default function DataCenter({
   }
 
   return (
-    <section className="feature-page data-center">
+    <section className="feature-page data-center data-center--updates">
       <div className="data-summary">
         <div><Database size={17} /><span>本地提交</span><strong>{status?.submissionCount || 0}</strong><small>最新 ID {status?.latestSubmissionId || "—"}</small></div>
         <div><RefreshCw size={17} /><span>上次新增</span><strong>{status?.lastNewSubmissions || 0}</strong><small>{status?.incremental ? "增量同步" : "完整同步"}</small></div>
         <div><ShieldCheck size={17} /><span>自动备份</span><strong>{settings.autoBackup ? "已开启" : "已关闭"}</strong><small>保留 {settings.backupRetention} 份</small></div>
         <div><Archive size={17} /><span>备份文件</span><strong>{status?.backups?.length || 0}</strong><small>{status?.backups?.[0] ? formatDate(status.backups[0].createdAt) : "尚未创建"}</small></div>
       </div>
+
+      <AppUpdatePanel onToast={onToast} />
 
       <div className="data-grid">
         <section className="feature-card sync-card">
@@ -207,7 +211,7 @@ export default function DataCenter({
           <div className="transfer-actions">
             <button type="button" onClick={onExport}>
               <span className="transfer-icon"><Download size={19} /></span>
-              <span><strong>导出全部数据</strong><small>题库、收藏、笔记、复习进度</small></span>
+              <span><strong>导出全部数据</strong><small>{english ? "Problemset, favorites, notes, review progress, and template settings" : "题库、收藏、笔记、复习进度和模板设置"}</small></span>
             </button>
             <button type="button" onClick={onImport}>
               <span className="transfer-icon"><Upload size={19} /></span>
@@ -218,6 +222,9 @@ export default function DataCenter({
               <span><strong>打开备份文件夹</strong><small>{status?.backupDirectory || "本地数据目录"}</small></span>
             </button>
           </div>
+          <p className="transfer-card__note">{english
+            ? "Template settings, including categories, summaries, and connected folders, are restored with data export and import. Template source files stay in the external folder you selected and are not copied into the backup."
+            : "模板设置（分类、题目大意和已连接目录）会随数据导出和导入恢复。模板源码保留在你选择的外部目录中，不会复制进备份文件。"}</p>
           <div className="settings-box">
             <div>
               <span><strong>自动同步</strong><small>启动超时检查，运行期间定时同步</small></span>
@@ -239,49 +246,6 @@ export default function DataCenter({
                 onChange={(event) => onSettingsChange({ autoSyncMinutes: Number(event.target.value) })}
               >
                 {[15, 30, 60, 180].map((value) => <option key={value} value={value}>{value < 60 ? `${value} 分钟` : `${value / 60} 小时`}</option>)}
-              </select>
-            </label>
-            <label>
-              <span><strong>每日复习</strong><small>今日训练的到期题上限</small></span>
-              <select value={settings.reviewLimit} onChange={(event) => onSettingsChange({ reviewLimit: Number(event.target.value) })}>
-                {[5, 8, 12, 16, 20].map((value) => <option key={value} value={value}>{value} 题</option>)}
-              </select>
-            </label>
-            <label>
-              <span><strong>复习难度范围</strong><small>自动跳过明显低于当前水平的题</small></span>
-              <select
-                aria-label="复习 Rating 范围"
-                value={settings.reviewRatingGap || 0}
-                onChange={(event) => onSettingsChange({ reviewRatingGap: Number(event.target.value) })}
-              >
-                <option value="0">智能调整（推荐）</option>
-                <option value="300">当前 Rating - 300</option>
-                <option value="400">当前 Rating - 400</option>
-                <option value="500">当前 Rating - 500</option>
-                <option value="600">当前 Rating - 600</option>
-              </select>
-            </label>
-            <label>
-              <span><strong>三档推荐</strong><small>巩固 / 同段 / 挑战；也可在今日训练单独调整</small></span>
-              <select
-                aria-label="三档推荐数量"
-                value={[
-                  settings.recommendationTierCounts?.consolidate || 2,
-                  settings.recommendationTierCounts?.steady || 3,
-                  settings.recommendationTierCounts?.challenge || 2,
-                ].join("-")}
-                onChange={(event) => {
-                  const [consolidate, steady, challenge] = event.target.value
-                    .split("-")
-                    .map(Number);
-                  onSettingsChange({
-                    recommendationTierCounts: { consolidate, steady, challenge },
-                  });
-                }}
-              >
-                <option value="1-2-1">轻量 · 1 / 2 / 1</option>
-                <option value="2-3-2">标准 · 2 / 3 / 2</option>
-                <option value="3-4-3">强化 · 3 / 4 / 3</option>
               </select>
             </label>
             <div>
