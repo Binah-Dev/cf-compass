@@ -689,7 +689,7 @@ export default function TemplateLibrary({ onToast, templatePlanItems = [], templ
             <h2>{templateSource === "algorithm" ? "我的算法工具箱" : "VS Code 模板"}</h2>
             {templateSource === "algorithm" ? (
               <>
-                <p>模板可加入待做，完成后同步记录复习进度。</p>
+                <p>模板可加入待做，完成后同步记录复习进度，也可在 CF Compass 中直接编辑源码。</p>
                 <div className="template-review-progress" aria-label="模板复习进度">
                   <span>已复习</span><strong>{reviewedCount} / {library?.items.length || 0}</strong>
                   <progress aria-label="模板复习完成比例" value={reviewedCount} max={library?.items.length || 1} />
@@ -697,7 +697,7 @@ export default function TemplateLibrary({ onToast, templatePlanItems = [], templ
                 </div>
               </>
             ) : (
-              <p>此处显示已连接的 VS Code 片段目录。保存到该目录的模板，可在 VS Code 中输入触发词直接插入。</p>
+              <p>此处显示已连接的 VS Code 片段目录。模板可在 CF Compass 中直接编辑，保存后仍可在 VS Code 中输入触发词使用。</p>
             )}
           </div>
         </div>
@@ -940,6 +940,12 @@ export default function TemplateLibrary({ onToast, templatePlanItems = [], templ
                       onChange={(nextCategoryId) => handleCategoryChange(item, nextCategoryId)}
                     />
                     <PlanQueueButton planKey={item.filePath} label={item.title} plannedKeys={plannedTemplatePaths} onAddToPlan={onAddToPlan} completed={reviewStatus === "done"} />
+                    <button
+                      type="button"
+                      onClick={() => openTemplateManager("algorithm", { relativePath: item.relativePath })}
+                    >
+                      <Pencil size={16} /> 编辑代码
+                    </button>
                     <button type="button" onClick={() => handleOpen(item)}>
                       <CodeXml size={16} /> 打开
                     </button>
@@ -1033,7 +1039,7 @@ export default function TemplateLibrary({ onToast, templatePlanItems = [], templ
                             className="ghost-button"
                             onClick={() => openTemplateManager("vscode", { fileName: snippet.fileName, name: snippet.name })}
                           >
-                            <Settings2 size={15} /> 管理此模板
+                            <Pencil size={15} /> 编辑模板
                           </button>
                         </div>
                       </article>

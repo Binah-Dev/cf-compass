@@ -72,6 +72,25 @@ async function chooseList(name) {
   assert.deepEqual((await getStudy()).problemLists[0].problemKeys, ["1900-A"]);
   record("named lists can collect, filter and rename without changing membership");
 
+  await page.getByRole("button", { name: "管理题目", exact: true }).click();
+  const manageDialog = page.getByRole("dialog");
+  await manageDialog.getByPlaceholder("例如：1900-A、图论、DP").fill("1900-B");
+  await manageDialog.locator(".problem-list-picker--manage > button").first().click();
+  await page.waitForFunction(async () => {
+    const study = await window.cfBridge.getStudyData();
+    return study.problemLists[0].problemKeys.includes("1900-B");
+  });
+  await manageDialog.getByPlaceholder("例如：1900-A、图论、DP").fill("1900-A");
+  await manageDialog.locator(".problem-list-picker--manage > button").first().click();
+  await page.waitForFunction(async () => {
+    const study = await window.cfBridge.getStudyData();
+    return !study.problemLists[0].problemKeys.includes("1900-A");
+  });
+  await manageDialog.getByRole("button", { name: "完成", exact: true }).click();
+  await page.locator(".problem-row").filter({ hasText: "1900B" }).waitFor();
+  assert.deepEqual((await getStudy()).problemLists[0].problemKeys, ["1900-B"]);
+  record("a selected list can add and remove problems without leaving the list view");
+
   await page.evaluate(async () => {
     const current = await window.cfBridge.getStudyData();
     await Promise.all([

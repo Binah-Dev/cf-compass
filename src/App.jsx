@@ -957,6 +957,7 @@ export default function App() {
               problems: (
                 <ProblemWorkspace
                   problems={visibleProblems}
+                  allProblems={problems}
                   problemLists={problemLists}
                   selectedProblemListId={selectedProblemList?.id || ""}
                   onSelectProblemList={(id) => {
